@@ -6,11 +6,27 @@ from dotenv import load_dotenv
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PROJECT_DIR = BACKEND_DIR.parent
 
-# Load local backend env first, then the shared project env file. Existing
-# process environment always wins (load_dotenv override=False).
-for _candidate in (BACKEND_DIR / ".env", PROJECT_DIR / ".env.development.local"):
+# Shared project env (managed by the Vercel project) wins over the local
+# backend/.env file, and real process environment always wins over both.
+for _candidate in (PROJECT_DIR / ".env.development.local", BACKEND_DIR / ".env"):
     if _candidate.exists():
         load_dotenv(_candidate, override=False)
+
+
+def _is_local_url(url: str) -> bool:
+    host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+    return host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def _resolve_frontend_url() -> str:
+    configured = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
+    if configured and not _is_local_url(configured):
+        return configured
+    for key in ("PUBLIC_APP_URL", "VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
+        value = os.environ.get(key, "").strip().rstrip("/")
+        if value:
+            return value if value.startswith(("http://", "https://")) else f"https://{value}"
+    return configured or "http://localhost:3000"
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -38,7 +54,7 @@ class Settings:
         self.refresh_token_days: int = _int("REFRESH_TOKEN_DAYS", 14)
         self.refresh_token_remember_days: int = _int("REFRESH_TOKEN_REMEMBER_DAYS", 30)
 
-        self.frontend_url: str = os.environ.get("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+        self.frontend_url: str = _resolve_frontend_url()
         self.backend_url: str = os.environ.get("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
         self.cors_origins: list[str] = [
             o.strip().rstrip("/")
@@ -74,6 +90,12 @@ class Settings:
             return self.email_from
         domain = self.resend_email_domain or "fundxnetwork.com"
         return f"FundX Network <noreply@{domain}>"
+
+    @property
+    def email_delivery_mode(self) -> str:
+        if self.email_dev_mode:
+            return "dev_outbox"
+        return "resend" if self.resend_api_key else "unconfigured"
 
 
 settings = Settings()

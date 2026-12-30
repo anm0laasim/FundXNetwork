@@ -64,9 +64,11 @@ async function renderClient(route) {
   const fn = CL_PAGES[route] || clientDashboard;
   try {
     const html = await fn();
+    if (parseHash().path !== route) return;
     render(clientShell(route, html));
     if (route === "client-payment-history") initPaymentForm();
   } catch (err) {
+    if (parseHash().path !== route) return;
     if (err.status === 401) {
       ME = null;
       T("Your session expired. Please sign in again.", "e");

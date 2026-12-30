@@ -97,8 +97,10 @@ async function renderAdmin(route) {
   const fn = AD_PAGES[route] || adminDashboard;
   try {
     const html = await fn();
+    if (parseHash().path !== route) return;
     render(adminShell(route, html));
   } catch (err) {
+    if (parseHash().path !== route) return;
     if (err.status === 401) {
       ME = null;
       return go("login");
@@ -1307,7 +1309,10 @@ async function adminReviews() {
 /* ------------------------------------------------------------------ notifications */
 
 async function adminNotifications() {
-  const d = await api("/api/admin/notifications?limit=150");
+  const [d, st] = await Promise.all([
+    api("/api/admin/notifications?limit=150"),
+    api("/api/admin/email-status").catch(() => null),
+  ]);
   const c = d.counts || {};
   const cols = {
     payment_submitted: "Payment submitted",
@@ -1328,19 +1333,80 @@ async function adminNotifications() {
     password_changed: "Password changed",
     account_status: "Account status",
   };
+  let emailPanel = "";
+  if (st && st.config) {
+    const cfg = st.config;
+    const modeLabel =
+      cfg.mode === "resend" ? "Resend API" : cfg.mode === "dev_outbox" ? "Development outbox (no real emails)" : "Not configured";
+    const senderDomain = cfg.sender_domain || "";
+    const domains = st.domains || [];
+    const matching = domains.filter((x) => x.name && (senderDomain === x.name || senderDomain.endsWith("." + x.name)));
+    const senderVerified = matching.some((x) => x.status === "verified");
+    let warning = "";
+    if (cfg.mode === "dev_outbox") {
+      warning = `<div class="ms e" role="alert">Development outbox is active (EMAIL_DEV_MODE=true). Emails are only written to a local file and are never delivered. Set EMAIL_DEV_MODE=false on the backend to send real emails.</div>`;
+    } else if (cfg.mode === "unconfigured") {
+      warning = `<div class="ms e" role="alert">RESEND_API_KEY is missing on the backend, so verification and reset emails cannot be sent.</div>`;
+    } else if (senderDomain === "resend.dev") {
+      warning = `<div class="ms e" role="alert">Emails are sent from the Resend test address (resend.dev), which can only deliver to the Resend account owner. Verify a domain and set EMAIL_FROM to an address on that domain to email real users.</div>`;
+    } else if (!st.provider_available) {
+      warning = `<div class="ms e" role="alert">Could not read domain status from Resend: ${esc(st.provider_reason || "unknown error")}</div>`;
+    } else if (!senderVerified) {
+      warning = `<div class="ms e" role="alert">The sender domain <b>${esc(senderDomain || "—")}</b> is not verified in Resend, so real emails are rejected. Add the DNS records below at your domain registrar, then click "Recheck status".</div>`;
+    } else {
+      warning = `<div class="ms s" role="status">Email delivery is active and the sender domain <b>${esc(senderDomain)}</b> is verified.</div>`;
+    }
+    const domainRows = domains.map((dm) => [
+      `<b>${esc(dm.name)}</b>`,
+      bd(dm.status || "not_started"),
+      (dm.records || []).length
+        ? dm.records
+            .map(
+              (r) =>
+                `<div style="margin:4px 0"><b>${esc(r.type)}</b> <code class="ad" style="display:inline-block;padding:2px 6px">${esc(r.name)}</code> &rarr; <code class="ad" style="display:inline-block;padding:2px 6px;word-break:break-all">${esc(r.value)}</code> ${bd(r.status || "not_started")}</div>`,
+            )
+            .join("")
+        : "—",
+    ]);
+    emailPanel = `
+      <div class="card" style="margin-bottom:14px">
+        <div class="sp"><div><h3 style="margin:0">Email delivery</h3><p class="m" style="margin:2px 0 0">Configuration, Resend domain verification and delivery status.</p></div><button class="btn o s" onclick="refreshEmailStatus(this)">Recheck status</button></div>
+        <dl class="kv" style="margin-top:12px">
+          <dt>Delivery mode</dt><dd>${esc(modeLabel)}</dd>
+          <dt>Sender</dt><dd>${esc(cfg.from_address || "—")}</dd>
+          <dt>API key</dt><dd>${bd(cfg.api_key_configured ? "connected" : "failed")}</dd>
+          <dt>Link base URL</dt><dd>${esc(cfg.frontend_url || "—")}</dd>
+          <dt>Support email</dt><dd>${esc(cfg.support_email || "—")}</dd>
+        </dl>
+        ${warning}
+        ${domainRows.length ? `<div style="margin-top:12px">${Tb(["Domain", "Status", "Required DNS records"], domainRows, "No domains found in Resend.")}</div>` : ""}
+      </div>`;
+  }
   return `
-    ${pageHead("Notifications", "Email delivery tracking for all System notifications.", `<button class="btn o" onclick="route()">Refresh</button>`)}
+    ${pageHead("Notifications", "Email delivery tracking for all system notifications.", `<button class="btn o" onclick="route()">Refresh</button>`)}
+    ${emailPanel}
     <div class="g3" style="margin-bottom:12px">
-      <div class="card stat"><b>${c.sent || 0}</b><small>Sent via Resend</small></div>
-      <div class="card stat"><b>${c.logged || 0}</b><small>Logged (dev mode)</small></div>
+      <div class="card stat"><b>${c.sent || 0}</b><small>Accepted by Resend</small></div>
+      <div class="card stat"><b>${c.logged || 0}</b><small>Logged (dev outbox)</small></div>
       <div class="card stat"><b>${c.failed || 0}</b><small>Failed</small></div>
     </div>
     ${Tb(
       ["Date", "Recipient", "Category", "Subject", "Delivery", "Error"],
       (d.items || []).map((n) => [dtt(n.created_at), esc(n.to || "—"), esc(cols[n.category] || cap(n.category)), `<b>${esc(n.title)}</b>`, bd(n.email_status || "pending"), esc(n.email_error || "—")]),
       "No notifications sent yet.",
-    )}
-    <p class="m" style="margin-top:12px">Development mode logs emails instead of sending. Configure RESEND_API_KEY and EMAIL_FROM on the backend and set EMAIL_DEV_MODE=false to deliver real emails.</p>`;
+    )}`;
+}
+
+async function refreshEmailStatus(btn) {
+  await busy(btn, async () => {
+    try {
+      await api("/api/admin/email-status?refresh=1");
+      T("Email delivery status refreshed.");
+      await route();
+    } catch (err) {
+      T(err.message, "e");
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ settings pages */

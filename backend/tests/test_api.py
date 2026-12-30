@@ -709,3 +709,74 @@ def test_logout_and_refresh_cookie_flow(outbox):
     assert c.get("/api/dashboard").status_code == 401
     # Refresh after logout fails.
     assert c.post("/api/auth/refresh").status_code == 401
+
+
+def test_email_delivery_failures_are_reported(client, outbox, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app import email_service
+    from app.db import db
+
+    def failing_deliver(to, subject, html_body):
+        return "failed", None, "The fundxnetwork.com domain is not verified."
+
+    monkeypatch.setattr(email_service, "_deliver", failing_deliver)
+
+    # Registration must not report success or leave an unverified account behind.
+    tokens_before = db.email_tokens.count_documents({})
+    res = new_client().post(
+        "/api/auth/register",
+        json={
+            "full_name": "Failed Delivery",
+            "email": "failed-delivery@example.com",
+            "password": USER_PASSWORD,
+            "confirm_password": USER_PASSWORD,
+        },
+    )
+    assert res.status_code == 502
+    assert res.json()["detail"]["code"] == "EMAIL_DELIVERY_FAILED"
+    assert db.users.count_documents({"email": "failed-delivery@example.com"}) == 0
+    assert db.email_tokens.count_documents({}) == tokens_before
+    failure = db.notifications.find_one({"to": "failed-delivery@example.com", "category": "email_verification"})
+    assert failure and failure["email_status"] == "failed"
+    assert "not verified" in (failure.get("email_error") or "")
+
+    # Resending verification to a pending account also reports the failure.
+    now = datetime.now(timezone.utc)
+    pending = db.users.insert_one(
+        {
+            "full_name": "Pending User",
+            "email": "pending-user@example.com",
+            "password_hash": "x",
+            "role": "user",
+            "is_verified": False,
+            "verified_at": None,
+            "status": "active",
+            "created_at": now,
+            "updated_at": now,
+        }
+    )
+    res = new_client().post("/api/auth/resend-verification", json={"email": "pending-user@example.com"})
+    assert res.status_code == 502
+    assert res.json()["detail"]["code"] == "EMAIL_DELIVERY_FAILED"
+    db.users.delete_one({"_id": pending.inserted_id})
+
+    # Password reset requests report delivery failures as well.
+    res = new_client().post("/api/auth/forgot-password", json={"email": "ayesha@example.com"})
+    assert res.status_code == 502
+    assert res.json()["detail"]["code"] == "EMAIL_DELIVERY_FAILED"
+
+    # Unknown emails keep the generic anti-enumeration response.
+    assert new_client().post("/api/auth/resend-verification", json={"email": "nobody@example.com"}).status_code == 200
+
+
+def test_admin_email_status_endpoint(outbox, state):
+    admin = new_client()
+    assert login(admin, ADMIN_EMAIL, ADMIN_PASSWORD).status_code == 200
+    res = admin.get("/api/admin/email-status")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["config"]["mode"] == "dev_outbox"
+    assert body["config"]["api_key_configured"] is False or body["config"]["dev_mode"] is True
+    assert "recent_failures" in body
+    assert new_client().get("/api/admin/email-status").status_code == 401

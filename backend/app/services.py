@@ -12,8 +12,26 @@ from .utils import api_error, utcnow
 log = logging.getLogger("fundx.services")
 
 
-def frontend_link(fragment: str) -> str:
-    return f"{settings.frontend_url}/fundx.html#{fragment.lstrip('#')}"
+def _is_local_base(url: str) -> bool:
+    host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+    return host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def frontend_base(request: Any | None = None) -> str:
+    configured = settings.frontend_url
+    if request is not None and (not configured or _is_local_base(configured)):
+        origin = (request.headers.get("origin") or "").strip().rstrip("/")
+        if origin.startswith(("http://", "https://")) and not _is_local_base(origin):
+            return origin
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        if host and not _is_local_base(f"//{host}"):
+            return f"{proto}://{host}"
+    return configured
+
+
+def frontend_link(fragment: str, request: Any | None = None) -> str:
+    return f"{frontend_base(request)}/fundx.html#{fragment.lstrip('#')}"
 
 
 def log_admin(admin: dict[str, Any], action: str, target_type: str, target_id: Any, details: str = "") -> None:

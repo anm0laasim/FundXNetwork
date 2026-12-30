@@ -122,6 +122,7 @@ async function pageRegister() {
         <em data-f="terms"></em>
         <button class="btn" type="submit" style="width:100%;margin-top:8px">Create account</button>
         <div class="ms" role="alert"></div>
+        <button type="button" class="btn o" id="resendBtn" style="display:none;margin-top:8px;width:100%" onclick="resendFromPage(this)">Resend verification email</button>
         <p class="m" style="margin-top:14px">Already have an account? <a href="#login">Login</a></p>
       </form>`,
     ),
@@ -160,19 +161,23 @@ async function submitRegister(ev) {
         },
       });
       pendingVerifyEmail = res.email || email;
-      T("Account created. Check your email to verify your address.");
+      T("Verification email sent.");
       render(
         authCard(
           "Check your email",
-          "We sent a verification link to activate your account.",
-          `<div class="ms s" role="status">We sent two emails to <b>${esc(pendingVerifyEmail)}</b>: a welcome message and a verification link. Click the link in the email to verify your address, then sign in. The link expires in 24 hours.</div>
+          "Your account was created and the verification email was sent.",
+          `<div class="ms s" role="status">Verification email sent to <b>${esc(pendingVerifyEmail)}</b>. Click the link in the email to verify your address, then sign in. The link expires in 24 hours.</div>
           <div class="ch" style="margin-top:14px"><a class="btn" href="#login">Go to Login</a><button class="btn o" onclick="resendFromPage(this)">Resend email</button></div>
           <p class="m" style="margin-top:12px">Can't find it? Check your spam folder or contact support.</p>`,
         ),
       );
     } catch (err) {
       applyFieldErrors(form, err);
-      if (err.code === "EMAIL_IN_USE") pendingVerifyEmail = email;
+      if (err.code === "EMAIL_IN_USE") {
+        pendingVerifyEmail = email;
+        const rb = $("#resendBtn");
+        if (rb) rb.style.display = "block";
+      }
     }
   });
 }

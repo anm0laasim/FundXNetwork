@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..db import db, get_current_cycle
-from ..email_service import add_in_app, notify_admins, send_email
+from ..email_service import add_in_app, email_config_status, notify_admins, resend_domain_status, send_email
 from ..security import require_admin, revoke_all_sessions
 from ..serializers import (
     allocation_public,
@@ -1574,6 +1574,24 @@ def admin_notifications(request: Request) -> dict[str, Any]:
             "failed": db.notifications.count_documents({"type": "email", "email_status": "failed"}),
             "logged": db.notifications.count_documents({"type": "email", "email_status": "logged"}),
         },
+    }
+
+
+@router.get("/email-status")
+def admin_email_status(request: Request) -> dict[str, Any]:
+    require_admin(request)
+    force = request.query_params.get("refresh") == "1"
+    config = email_config_status()
+    domains = resend_domain_status(force=force)
+    return {
+        "config": config,
+        "domains": domains.get("domains", []),
+        "provider_available": domains.get("available", False),
+        "provider_reason": domains.get("reason"),
+        "recent_failures": [
+            notification_public(d)
+            for d in db.notifications.find({"type": "email", "email_status": "failed"}).sort("created_at", -1).limit(10)
+        ],
     }
 
 

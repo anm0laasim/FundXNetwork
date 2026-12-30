@@ -5,8 +5,9 @@ from bson import ObjectId
 from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
+from ..config import settings
 from ..db import db
-from ..email_service import add_in_app, send_email
+from ..email_service import add_in_app, email_delivery_ok, send_email
 from ..security import (
     clear_session_cookies,
     consume_email_token,
@@ -57,10 +58,17 @@ class ResetIn(BaseModel):
     confirm_password: str
 
 
-def _send_verification(user: dict[str, Any]) -> None:
+def _email_failure_message(email: str, kind: str) -> str:
+    return (
+        f"We couldn't send the {kind} email to {email}. Please try again in a moment. "
+        f"If this keeps happening, contact {settings.support_email}."
+    )
+
+
+def _send_verification(user: dict[str, Any], request: Request) -> dict[str, Any]:
     raw = create_email_token(user["_id"], "verification", 24 * 60)
-    link = frontend_link(f"verify-email?token={raw}")
-    send_email(
+    link = frontend_link(f"verify-email?token={raw}", request)
+    return send_email(
         user["email"],
         "Verify your FundX Network email",
         "email_verification",
@@ -75,7 +83,7 @@ def _send_verification(user: dict[str, Any]) -> None:
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterIn) -> dict[str, Any]:
+def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
     full_name = " ".join(clean_str(payload.full_name, 80).split())
     email = normalize_email(payload.email)
     if len(full_name) < 2:
@@ -106,6 +114,14 @@ def register(payload: RegisterIn) -> dict[str, Any]:
             api_error(409, "EMAIL_IN_USE", "An account with this email already exists.", {"email": "Email already registered"})
         raise
 
+    verification = _send_verification(user, request)
+    if not email_delivery_ok(verification):
+        # Roll back the pending account so the visitor can retry registration
+        # once email delivery is working, instead of being stuck unverified.
+        db.email_tokens.delete_many({"user_id": user["_id"], "kind": "verification"})
+        db.users.delete_one({"_id": user["_id"]})
+        api_error(502, "EMAIL_DELIVERY_FAILED", _email_failure_message(email, "verification"))
+
     send_email(
         email,
         "Welcome to FundX Network",
@@ -115,8 +131,12 @@ def register(payload: RegisterIn) -> dict[str, Any]:
         details=[("Account", email)],
         user_id=user["_id"],
     )
-    _send_verification(user)
-    return {"message": "Account created. Check your email to verify your address.", "requires_verification": True, "email": email}
+    return {
+        "message": f"Verification email sent to {email}. Check your inbox and spam folder to activate your account.",
+        "requires_verification": True,
+        "email": email,
+        "email_status": verification.get("status"),
+    }
 
 
 def _verify_email_token(token: str) -> dict[str, Any]:
@@ -154,11 +174,14 @@ def verify_email_get(token: str = "") -> dict[str, Any]:
 
 
 @router.post("/resend-verification")
-def resend_verification(payload: EmailIn) -> dict[str, Any]:
+def resend_verification(payload: EmailIn, request: Request) -> dict[str, Any]:
     email = normalize_email(payload.email)
     user = db.users.find_one({"email": email})
     if user and not user.get("is_verified") and user.get("status") == "active":
-        _send_verification(user)
+        result = _send_verification(user, request)
+        if not email_delivery_ok(result):
+            api_error(502, "EMAIL_DELIVERY_FAILED", _email_failure_message(email, "verification"))
+        return {"message": f"A new verification email has been sent to {email}. Check your inbox and spam folder."}
     return {"message": "If the account exists and is not verified, a new verification email has been sent."}
 
 
@@ -191,13 +214,13 @@ def logout(request: Request, response: Response) -> dict[str, Any]:
 
 
 @router.post("/forgot-password")
-def forgot_password(payload: EmailIn) -> dict[str, Any]:
+def forgot_password(payload: EmailIn, request: Request) -> dict[str, Any]:
     email = normalize_email(payload.email)
     user = db.users.find_one({"email": email})
     if user and user.get("status") == "active":
         raw = create_email_token(user["_id"], "password_reset", 30)
-        link = frontend_link(f"reset-password?token={raw}")
-        send_email(
+        link = frontend_link(f"reset-password?token={raw}", request)
+        result = send_email(
             user["email"],
             "Reset your FundX Network password",
             "password_reset",
@@ -209,6 +232,8 @@ def forgot_password(payload: EmailIn) -> dict[str, Any]:
             footnote="If you did not request a password reset, you can ignore this email. Your password will not change.",
             user_id=user["_id"],
         )
+        if not email_delivery_ok(result):
+            api_error(502, "EMAIL_DELIVERY_FAILED", _email_failure_message(email, "password reset"))
     return {"message": "If an account exists for that email, a password reset link has been sent."}
 
 

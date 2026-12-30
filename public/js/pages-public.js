@@ -1,4 +1,5 @@
 const PUB = [
+  ["home", "Home"],
   ["about", "About"],
   ["packages", "Packages"],
   ["how-it-works", "How It Works"],
@@ -10,6 +11,10 @@ const PUB = [
   ["faqs", "FAQs"],
   ["contact", "Contact"],
 ];
+
+// Primary header links; the remaining pages stay reachable from the menu,
+// footer and in-page links.
+const NAV_MAIN = ["home", "about", "packages", "how-it-works", "partner-firms", "results", "faqs", "contact"];
 
 const STEPS = [
   ["Create your account", "Register with your email, verify your address, and sign in to your client dashboard."],
@@ -26,7 +31,11 @@ function siteSetting(key, fallback = "") {
 
 function navBar(site) {
   const s = (site && site.settings) || {};
-  const links = PUB.slice(0, 7).map(([id, label]) => `<a href="#${id}">${label}</a>`).join("");
+  const labelOf = (id) => (PUB.find(([pid]) => pid === id) || [id, cap(id)])[1];
+  const links = NAV_MAIN.map((id) => {
+    const active = parseHash().path === id ? ' aria-current="page"' : "";
+    return `<a href="#${id}"${active}>${labelOf(id)}</a>`;
+  }).join("");
   const auth = ME
     ? `<a class="btn o" href="#${ME.role === "admin" ? "admin-dashboard" : "client-dashboard"}">${ME.role === "admin" ? "Admin Panel" : "Dashboard"}</a><button class="btn" onclick="signOut()">Sign Out</button>`
     : `<a class="btn o" href="#login">Login</a><a class="btn" href="#register">Get Started</a>`;
@@ -56,7 +65,7 @@ function footBar(site) {
   return `<footer><div class="w">
     <div class="g3">
       <div><img class="logo" src="${LOGO}" alt="FundX Network"><p class="m">Bigger Opportunities. Smaller Budgets.</p></div>
-      <div>${PUB.slice(1, 7).map(([id, label]) => `<a href="#${id}">${label}</a>`).join("")}<a href="#faqs">FAQs</a><a href="#contact">Contact</a></div>
+      <div>${PUB.map(([id, label]) => `<a href="#${id}">${label}</a>`).join("")}</div>
       <div>
         <a href="#terms">Terms &amp; Conditions</a>
         <a href="#privacy">Privacy Policy</a>
@@ -170,79 +179,91 @@ async function pageHome() {
     results = [];
   }
   const recent = results.slice(0, 5);
-  const body = `
-  <div class="hero">
+  const heroTitle = esc(siteSetting("homepage_hero_title", "BIGGER OPPORTUNITIES. SMALLER BUDGETS.")).replace(/\.\s+/, ".<br>");
+  const statCards = [
+    [stats.members || 0, "Verified members"],
+    [stats.cycles_completed || 0, "Completed cycles"],
+    [stats.winners || 0, "Winners announced"],
+  ];
+
+  const hero = `<div class="hbg"><div class="w"><div class="hero">
     <div>
-      <span class="tag">$10 &middot; $25 &middot; $50 participation packages</span>
-      <h1>BIGGER OPPORTUNITIES.<br>SMALLER BUDGETS.</h1>
-      <p class="m" style="max-width:60ch">FundX Network lets you enter affordable participation packages for a chance to win funded trading account opportunities through supported prop firms. Manual payment verification, published cycles and visible participation records.</p>
+      <div class="lt">Listed on <b>Trustpilot</b></div>
+      <h1>${heroTitle}</h1>
+      <p class="m" style="max-width:60ch">Access bigger trading account opportunities through affordable participation packages and structured giveaway cycles.</p>
       <div class="ch"><a class="btn" href="#packages">Explore Packages</a><a class="btn o" href="#how-it-works">How It Works</a></div>
-      <div class="g3" style="margin-top:18px">
-        <div class="card stat"><b>${stats.members || 0}</b><small>Verified members</small></div>
-        <div class="card stat"><b>${stats.cycles_completed || 0}</b><small>Completed cycles</small></div>
-        <div class="card stat"><b>${stats.winners || 0}</b><small>Winners announced</small></div>
-      </div>
     </div>
-    <div class="fl" aria-hidden="true">
-      ${site.packages
-        .map(
-          (p) =>
-            `<div class="card"><small>${esc(p.package.name)} &mdash; $${p.package.price} Entry</small><h3 class="big">$${esc(p.package.opportunity_label)}</h3><p class="m">funded account opportunity</p><div class="bar"><i style="width:${Math.min(100, Math.round((p.interest_count / Math.max(1, p.min_required)) * 100))}%"></i></div><p class="m">${p.interest_count}/${p.min_required} interested this cycle</p></div>`,
-        )
-        .join("")}
-    </div>
-  </div>
-  <section class="sec hbg" style="border-radius:20px;padding:26px 20px;margin-bottom:20px">
     <div class="scene" aria-hidden="true">
-      <div class="ring r1"></div><div class="ring r2"></div><div class="streak"></div>
+      <i class="ring r1"></i><i class="ring r2"></i><i class="streak"></i>
       <div class="stage">
-        <div class="gc c0"><small>Starter Entry</small><b>$10K</b><span class="m">for a $10 entry</span></div>
-        <div class="gc c1"><small>Growth Entry</small><b>$25K</b><span class="m">for a $25 entry</span></div>
-        <div class="gc c2"><small>Elite Entry</small><b>$50K</b><span class="m">for a $50 entry</span></div>
+        ${site.packages
+          .slice(0, 3)
+          .map(
+            (p, i) =>
+              `<div class="gc c${i}"><small>${esc(p.package.name)} &middot; $${p.package.price} entry</small><b>$${esc(p.package.opportunity_label)}</b><span class="m">account opportunity</span></div>`,
+          )
+          .join("")}
       </div>
     </div>
-  </section>
-  <div class="sec">
+  </div></div></div>`;
+
+  const about = `<section class="sec">
+    <div class="ab">
+      <h2>About Us</h2>
+      <h3>What is FundX Network?</h3>
+      <p>FundX Network is a funded account sponsorship platform created to make funded trading opportunities accessible to everyone.</p>
+      <p>We allow participants to enter structured giveaway cycles for a chance to receive funded trading accounts through partnered prop firms. Our system is community-based and operates through Discord, where participants can choose an entry package, complete payment verification, and participate in upcoming funded account selection cycles.</p>
+      <p>We are <b>NOT</b> a prop firm and we do <b>NOT</b> sell trading accounts directly. Instead, winners receive sponsored funding support to obtain accounts through approved prop firms.</p>
+      <p>FundX Network focuses on transparency, fairness, accessibility, and providing affordable opportunities for traders worldwide.</p>
+    </div>
+    <div class="g3 stg">
+      ${statCards.map(([value, label]) => `<div class="card stc"><h2>${Number(value).toLocaleString("en-US")}</h2><p class="m">${esc(label)}</p></div>`).join("")}
+    </div>
+  </section>`;
+
+  const body = `${about}
+  <section class="sec">
     <div class="sp"><div><h2>Participation packages</h2><p class="m">Live interest for the current cycle of each package.</p></div><a class="btn o" href="#packages">All package details</a></div>
     <div class="g3">${site.packages.map(pkgCard).join("")}</div>
-  </div>
-  <div class="sec">
+  </section>
+  <section class="sec">
     <h2>How it works</h2>
     <div class="g3">${STEPS.map((st, i) => `<div class="card"><b style="color:var(--blue)">Step ${i + 1}</b><h3>${esc(st[0])}</h3><p class="m">${esc(st[1])}</p></div>`).join("")}</div>
-  </div>
-  <div class="sec">
+  </section>
+  <section class="sec">
     <h2>Five-round confirmation benefit</h2>
     <p class="m" style="max-width:70ch">If you complete five eligible unsuccessful participation rounds without winning, your account opportunity confirmation benefit becomes applicable under the published participation rules. Winning ends the sequence, and eligible round progress is never reset automatically.</p>
     <div class="rd" aria-hidden="true">${[1, 2, 3, 4, 5].map((n, i) => (i ? "<s></s>" : "") + `<div class="${n < 3 ? "k" : n === 3 ? "u" : ""}">${n}</div>`).join("")}</div>
     <a class="btn o" href="#rules">Read participation rules</a>
-  </div>
-  <div class="sec">
+  </section>
+  <section class="sec">
     <div class="sp"><div><h2>Partner firms</h2><p class="m">Winners may choose a firm approved by FundX administrators.</p></div><a class="btn o" href="#partner-firms">All partner firms</a></div>
     ${firmsGrid(site.firms)}
-  </div>
-  <div class="sec">
+  </section>
+  <section class="sec">
     <div class="sp"><div><h2>Available account types</h2><p class="m">General concepts only. Firm rules vary.</p></div><a class="btn o" href="#account-types">Account type details</a></div>
     ${accountTypesGrid(site.accountTypes)}
-  </div>
-  <div class="sec">
+  </section>
+  <section class="sec">
     <div class="sp"><div><h2>Latest results</h2><p class="m">Published after each cycle and giveaway is finalized.</p></div><a class="btn o" href="#results">All results</a></div>
     ${recent.length ? Tb(["Type", "Winner", "Source", "Firm / Prize", "Value", "Date", "Status"], resultRows(recent)) : `<div class="card"><p class="m">Results are published here after each cycle is finalized.</p><a class="btn o" href="#results">All results</a></div>`}
-  </div>
-  <div class="sec">
+  </section>
+  <section class="sec">
     <h2>Trust and transparency</h2>
     <div class="g3">${["Transparent participation records", "Clear package information", "Manual payment verification", "Visible participation history", "Published cycle results"].map((x) => `<div class="card">${esc(x)}</div>`).join("")}</div>
-  </div>
-  <div class="sec">
+  </section>
+  <section class="sec">
     <div class="sp"><h2>FAQ preview</h2><a class="btn o" href="#faqs">View All FAQs</a></div>
     ${faqList(site.faqs, 3)}
-  </div>
-  <div class="sec card">
+  </section>
+  <section class="sec card">
     <h2>STAY CONNECTED WITH FUNDX NETWORK</h2>
     <p class="m">Join our official Discord server for updates, support, participation guidance, and announcements.</p>
     <a class="btn" href="${esc(s.discord_url || "https://discord.gg/TEY3AAfa")}" target="_blank" rel="noopener">Join Discord</a>
     <a class="btn o" href="#contact">Contact Support</a>
-  </div>`;
-  render(`${navBar(site)}<main class="w">${body}</main>${footBar(site)}`);
+  </section>`;
+  if (parseHash().path !== "home") return;
+  render(`${navBar(site)}<main>${hero}<div class="w">${body}</div></main>${footBar(site)}`);
 }
 
 async function pageAbout() {
