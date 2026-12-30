@@ -1,0 +1,21 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --color-background: #0d1117;
+  --color-foreground: #f4f6f8;
+  --color-muted: #8b949e;
+  --color-border: #30363d;
+  --font-sans: 'Geist', 'Geist Fallback';
+  --font-mono: 'Geist Mono', 'Geist Mono Fallback';
+}
+
+:root {
+  color-scheme: dark;
+  background: #0d1117;
+  color: #f4f6f8;
+  font-family: var(--font-geist-sans), Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { min-height: 100%; margin: 0; }
+body { background: #0d1117; color: #f4f6f8; }
