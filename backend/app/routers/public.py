@@ -6,7 +6,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from ..db import db
 from ..email_service import notify_admins, send_email
-from ..security import get_current_user, optional_user, user_public
+from ..security import get_current_user, is_admin, optional_user, user_public
 from ..serializers import (
     cycle_public,
     giveaway_public,
@@ -211,7 +211,7 @@ def get_proof(payment_id: str, request: Request) -> Response:
     payment = db.payments.find_one({"_id": parse_oid(payment_id, "payment_id")})
     if not payment or not payment.get("proof"):
         api_error(404, "PROOF_NOT_FOUND", "Payment proof not found.")
-    if user.get("role") != "admin" and payment.get("user_id") != user["_id"]:
+    if not is_admin(user) and payment.get("user_id") != user["_id"]:
         api_error(404, "PROOF_NOT_FOUND", "Payment proof not found.")
     data = read_proof(payment["proof"])
     content_type = payment["proof"].get("content_type", "application/octet-stream")

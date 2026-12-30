@@ -3,9 +3,59 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .config import settings
 from .utils import api_error
+
+BLOB_API_VERSION = "12"
+
+
+def _use_blob() -> bool:
+    if settings.storage_backend == "blob":
+        return bool(settings.blob_token)
+    if settings.storage_backend == "local":
+        return False
+    return bool(settings.blob_token)
+
+
+def _blob_store_key(key: str, data: bytes, content_type: str) -> dict[str, Any]:
+    import httpx
+
+    response = httpx.put(
+        "https://blob.vercel-storage.com/",
+        params={"pathname": key},
+        content=data,
+        headers={
+            "authorization": f"Bearer {settings.blob_token}",
+            "x-api-version": BLOB_API_VERSION,
+            "x-vercel-blob-access": "private",
+            "x-content-type": content_type,
+            "x-add-random-suffix": "0",
+            "x-allow-overwrite": "0",
+        },
+        timeout=30,
+    )
+    if response.status_code >= 400:
+        raise RuntimeError(f"Vercel Blob upload failed ({response.status_code}): {response.text[:200]}")
+    payload = response.json()
+    return {"provider": "blob", "key": payload.get("pathname") or key}
+
+
+def _blob_read(key: str) -> bytes:
+    import httpx
+
+    parts = settings.blob_token.split("_")
+    store_id = parts[3] if len(parts) > 3 else ""
+    if not store_id:
+        api_error(404, "PROOF_NOT_FOUND", "Payment proof not found.")
+    url = f"https://{store_id}.private.blob.vercel-storage.com/{quote(key)}"
+    response = httpx.get(url, headers={"authorization": f"Bearer {settings.blob_token}"}, timeout=30)
+    if response.status_code == 404:
+        api_error(404, "PROOF_NOT_FOUND", "Payment proof not found.")
+    if response.status_code >= 400:
+        raise RuntimeError(f"Vercel Blob download failed ({response.status_code})")
+    return response.content
 
 ALLOWED_TYPES = {
     "image/png": ".png",
@@ -71,6 +121,10 @@ def save_proof(data: bytes, content_type: str, original_name: str) -> dict[str, 
         "size": len(data),
         "filename": _sanitize_name(original_name),
     }
+    if _use_blob():
+        meta.update(_blob_store_key(key, data, ctype))
+        return meta
+
     if settings.s3_bucket:
         client = _s3_client()
         s3_key = f"{settings.s3_prefix}/{key}" if settings.s3_prefix else key
@@ -95,6 +149,8 @@ def save_proof(data: bytes, content_type: str, original_name: str) -> dict[str, 
 def read_proof(proof: dict[str, Any]) -> bytes:
     if not proof or not proof.get("key"):
         api_error(404, "PROOF_NOT_FOUND", "Payment proof not found.")
+    if proof.get("provider") == "blob":
+        return _blob_read(proof["key"])
     if proof.get("provider") == "s3":
         client = _s3_client()
         obj = client.get_object(Bucket=settings.s3_bucket, Key=proof["key"])

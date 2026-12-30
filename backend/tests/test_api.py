@@ -780,3 +780,123 @@ def test_admin_email_status_endpoint(outbox, state):
     assert body["config"]["api_key_configured"] is False or body["config"]["dev_mode"] is True
     assert "recent_failures" in body
     assert new_client().get("/api/admin/email-status").status_code == 401
+
+
+OWNER_EMAIL = "owner@fundxnetwork.com"
+OWNER_PASSWORD = "Owner-Test-Pass-2026!"
+
+
+def _seed_owner():
+    from app.db import db
+    from app.security import hash_password
+    from app.utils import utcnow
+
+    now = utcnow()
+    db.users.delete_many({"email": OWNER_EMAIL})
+    db.users.insert_one(
+        {
+            "full_name": "FundX Owner",
+            "email": OWNER_EMAIL,
+            "password_hash": hash_password(OWNER_PASSWORD),
+            "discord_username": "",
+            "role": "owner",
+            "is_verified": True,
+            "verified_at": now,
+            "status": "active",
+            "created_at": now,
+            "updated_at": now,
+            "last_login_at": None,
+        }
+    )
+
+
+def test_owner_role_and_admin_account_management(client, outbox, state):
+    from app.db import db
+
+    _seed_owner()
+    owner = new_client()
+    res = login(owner, OWNER_EMAIL, OWNER_PASSWORD)
+    assert res.status_code == 200, res.text
+    assert res.json()["user"]["role"] == "owner"
+
+    # Owner has full admin access.
+    assert owner.get("/api/admin/overview").status_code == 200
+    admins = owner.get("/api/admin/owner/admins")
+    assert admins.status_code == 200
+    assert any(a["email"] == OWNER_EMAIL and a["role"] == "owner" for a in admins.json()["items"])
+
+    # Regular users and regular admins cannot manage administrator accounts.
+    assert state["u1"].get("/api/admin/owner/admins").status_code == 403
+    assert state["admin"].get("/api/admin/owner/admins").status_code == 403
+    assert state["admin"].get("/api/admin/owner/admins").json()["detail"]["code"] == "OWNER_REQUIRED"
+    blocked_create = state["admin"].post(
+        "/api/admin/owner/admins",
+        json={"full_name": "Sneaky Admin", "email": "sneaky@example.com", "password": "SneakyPass-2026"},
+    )
+    assert blocked_create.status_code == 403
+
+    # Owner creates a regular administrator.
+    created = owner.post(
+        "/api/admin/owner/admins",
+        json={"full_name": "Support Admin", "email": "support-admin@example.com", "password": "SupportPass-2026"},
+    )
+    assert created.status_code == 201, created.text
+    new_admin_id = created.json()["admin"]["id"]
+    assert created.json()["admin"]["role"] == "admin"
+
+    # Duplicate and weak passwords are rejected.
+    assert (
+        owner.post(
+            "/api/admin/owner/admins",
+            json={"full_name": "Support Admin", "email": "support-admin@example.com", "password": "SupportPass-2026"},
+        ).status_code
+        == 409
+    )
+    assert (
+        owner.post(
+            "/api/admin/owner/admins",
+            json={"full_name": "Weak Admin", "email": "weak-admin@example.com", "password": "short"},
+        ).status_code
+        == 422
+    )
+
+    # The new administrator can sign in and use the admin panel, but cannot manage admins.
+    new_admin = new_client()
+    login_res = login(new_admin, "support-admin@example.com", "SupportPass-2026")
+    assert login_res.status_code == 200, login_res.text
+    assert login_res.json()["user"]["role"] == "admin"
+    assert new_admin.get("/api/admin/overview").status_code == 200
+    assert new_admin.get("/api/admin/owner/admins").status_code == 403
+
+    # Owner can suspend and remove the administrator, but not the owner account itself.
+    assert owner.patch(f"/api/admin/owner/admins/{new_admin_id}", json={"status": "suspended"}).status_code == 200
+    assert new_admin.get("/api/admin/overview").status_code in (401, 403)
+    owner_id = next(a["id"] for a in admins.json()["items"] if a["role"] == "owner")
+    assert owner.patch(f"/api/admin/owner/admins/{owner_id}", json={"status": "suspended"}).status_code == 403
+    assert owner.delete(f"/api/admin/owner/admins/{owner_id}").status_code == 403
+    assert owner.delete(f"/api/admin/owner/admins/{new_admin_id}").status_code == 200
+    assert db.users.count_documents({"email": "support-admin@example.com"}) == 0
+
+    # The owner account cannot be suspended through user management either.
+    assert owner.patch(f"/api/admin/users/{owner_id}", json={"status": "suspended"}).status_code == 404
+    db.users.delete_one({"email": OWNER_EMAIL})
+
+
+def test_registration_cannot_assign_privileged_roles(client, outbox):
+    from app.db import db
+
+    email = "role-injection@example.com"
+    res = new_client().post(
+        "/api/auth/register",
+        json={
+            "full_name": "Role Injection",
+            "email": email,
+            "password": USER_PASSWORD,
+            "confirm_password": USER_PASSWORD,
+            "role": "owner",
+            "is_admin": True,
+        },
+    )
+    assert res.status_code == 201, res.text
+    created = db.users.find_one({"email": email})
+    assert created["role"] == "user"

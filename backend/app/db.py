@@ -198,7 +198,7 @@ def _seed_admin() -> None:
     email = settings.admin_email.lower()
     existing = db.users.find_one({"email": email})
     if existing:
-        if existing.get("role") != "admin":
+        if existing.get("role") not in ("admin", "owner"):
             db.users.update_one({"_id": existing["_id"]}, {"$set": {"role": "admin", "updated_at": utcnow()}})
         return
     if not settings.admin_password:
@@ -315,13 +315,25 @@ def _seed_giveaways() -> None:
     )
 
 
+BOOTSTRAP_VERSION = "2"
+
+
 def bootstrap() -> None:
+    """Create indexes and seed once per database; later cold starts skip the work."""
+    marker = db.meta.find_one({"_id": "bootstrap"})
+    if marker and marker.get("version") == BOOTSTRAP_VERSION:
+        return
     ensure_indexes()
     if settings.seed_data:
         _seed_content()
         _seed_packages_and_cycles()
         _seed_giveaways()
     _seed_admin()
+    db.meta.update_one(
+        {"_id": "bootstrap"},
+        {"$set": {"version": BOOTSTRAP_VERSION, "bootstrapped_at": utcnow()}},
+        upsert=True,
+    )
 
 
 def next_sequence(name: str) -> int:

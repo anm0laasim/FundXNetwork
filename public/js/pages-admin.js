@@ -1,6 +1,9 @@
+const ADMIN_ONLY_PAGES = ["admin-accounts"];
+
 const AD = [
   ["admin-dashboard", "Dashboard"],
   ["admin-users", "Users"],
+  ["admin-accounts", "Admin Accounts"],
   ["admin-package-interests", "Package Interests"],
   ["admin-packages", "Packages"],
   ["admin-purchases", "Purchases"],
@@ -38,11 +41,12 @@ const AS = {
 };
 
 function adminShell(active, content) {
-  const links = AD.map(([id, label]) => `<a href="#${id}" class="${id === active ? "on" : ""}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`).join("");
+  const items = AD.filter(([id]) => !ADMIN_ONLY_PAGES.includes(id) || isOwner());
+  const links = items.map(([id, label]) => `<a href="#${id}" class="${id === active ? "on" : ""}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`).join("");
   return `<div class="lay">
     <aside class="sb a" aria-label="Admin navigation">
       <a href="#home" aria-label="FundX Network home"><img class="logo" src="${LOGO}" alt="FundX Network" style="height:36px;margin-bottom:6px"></a>
-      <div class="m" style="font-size:12px;margin:0 0 8px 4px">Admin Panel</div>
+      <div class="m" style="font-size:12px;margin:0 0 8px 4px">Admin Panel &middot; ${isOwner() ? "Owner" : "Administrator"}</div>
       ${links}
       <div style="margin-top:14px;border-top:1px solid var(--ln);padding-top:10px">
         <a href="#home">Back to website</a>
@@ -56,6 +60,7 @@ function adminShell(active, content) {
 const AD_PAGES = {
   "admin-dashboard": adminDashboard,
   "admin-users": adminUsers,
+  "admin-accounts": adminAccounts,
   "admin-package-interests": adminPackageInterests,
   "admin-packages": adminPackages,
   "admin-purchases": adminPurchases,
@@ -84,9 +89,13 @@ async function renderAdmin(route) {
     T("Admin sign in required.", "e");
     return go("login");
   }
-  if (ME.role !== "admin") {
+  if (!isAdmin()) {
     T("Administrator access is required.", "e");
     return go("client-dashboard");
+  }
+  if (ADMIN_ONLY_PAGES.includes(route) && !isOwner()) {
+    T("Only the FundX Network owner can manage administrator accounts.", "e");
+    return go("admin-dashboard");
   }
   const previousRoute = LAST_ADMIN_ROUTE;
   LAST_ADMIN_ROUTE = route;
@@ -1521,4 +1530,84 @@ async function adminActivityLogs() {
       "No admin activity recorded yet.",
     )}
     ${pgBar(d.page, d.pages, "adminLogsPage")}`;
+}
+
+/* ------------------------------------------------------------------ admin accounts (owner only) */
+
+async function adminAccounts() {
+  const d = await api("/api/admin/owner/admins");
+  const rows = d.items.map((a) => [
+    `<b>${esc(a.full_name)}</b>${a.role === "owner" ? ' <span class="b ok">Owner</span>' : ""}`,
+    esc(a.email),
+    esc(cap(a.role)),
+    bd(a.status),
+    dt(a.created_at),
+    dtt(a.last_login_at),
+    a.role === "owner" || a.id === d.owner_id
+      ? `<span class="m">Protected</span>`
+      : `<div class="tbl-actions"><button class="btn o s" onclick="setAdminAccountStatus('${a.id}','${a.status === "active" ? "suspended" : "active"}')">${a.status === "active" ? "Suspend" : "Activate"}</button><button class="btn o s" onclick="removeAdminAccount('${a.id}','${esc(a.email)}')">Remove</button></div>`,
+  ]);
+  return `${pageHead("Admin Accounts", "Only the owner can create, suspend or remove administrator accounts.", `<button class="btn o" onclick="route()">Refresh</button>`)}
+    <div class="ms s" role="status">Customer sign-ups always receive the standard member role. They can never access the Admin Panel or create administrator accounts.</div>
+    <div class="card" style="margin:14px 0">
+      <h3 style="margin-top:0">Create administrator account</h3>
+      <p class="m">The new account gets Administrator access to the Admin Panel. Owner-level controls stay with the owner account.</p>
+      <form id="adminCreateForm" onsubmit="createAdminAccount(event)" novalidate>
+        <label for="naName">Full name</label><input id="naName" name="full_name" autocomplete="off" required><em data-f="full_name"></em>
+        <label for="naEmail">Email</label><input id="naEmail" name="email" type="email" autocomplete="off" required><em data-f="email"></em>
+        <label for="naPw">Temporary password</label>
+        <div class="pw"><input id="naPw" name="password" type="password" autocomplete="new-password" required><button type="button" class="eye" aria-label="Show password" onclick="togglePw('naPw',this)">Show</button></div>
+        <em data-f="password"></em>
+        <p class="m" style="margin-top:0">At least 10 characters with letters and numbers. Share it securely with the administrator.</p>
+        <button class="btn" type="submit">Create administrator account</button>
+        <div class="ms" role="alert"></div>
+      </form>
+    </div>
+    ${Tb(["Name", "Email", "Role", "Status", "Created", "Last login", "Actions"], rows, "No administrator accounts yet.")}`;
+}
+
+async function createAdminAccount(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  clearErrors(form);
+  const btn = ev.submitter || form.querySelector("button[type=submit]");
+  const data = Object.fromEntries(new FormData(form).entries());
+  if ((data.password || "").length < 10) {
+    form.querySelector('em[data-f="password"]').textContent = "Use at least 10 characters";
+    return;
+  }
+  await busy(btn, async () => {
+    try {
+      const res = await api("/api/admin/owner/admins", {
+        method: "POST",
+        body: { full_name: data.full_name, email: data.email, password: data.password },
+      });
+      T(res.message || "Administrator account created.");
+      await route();
+    } catch (err) {
+      applyFieldErrors(form, err);
+    }
+  });
+}
+
+async function setAdminAccountStatus(id, status) {
+  if (!confirm(`${status === "suspended" ? "Suspend" : "Activate"} this administrator account?`)) return;
+  try {
+    await api(`/api/admin/owner/admins/${id}`, { method: "PATCH", body: { status } });
+    T(`Administrator ${status}.`);
+    await route();
+  } catch (err) {
+    T(err.message, "e");
+  }
+}
+
+async function removeAdminAccount(id, email) {
+  if (!confirm(`Permanently remove the administrator account ${email}?`)) return;
+  try {
+    const res = await api(`/api/admin/owner/admins/${id}`, { method: "DELETE" });
+    T(res.message || "Administrator account removed.");
+    await route();
+  } catch (err) {
+    T(err.message, "e");
+  }
 }

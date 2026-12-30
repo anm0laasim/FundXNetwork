@@ -6,11 +6,18 @@ from typing import Any
 from bson import ObjectId
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 from ..db import db, get_current_cycle
 from ..email_service import add_in_app, email_config_status, notify_admins, resend_domain_status, send_email
-from ..security import require_admin, revoke_all_sessions
+from ..security import (
+    hash_password,
+    normalize_email,
+    require_admin,
+    require_owner,
+    revoke_all_sessions,
+    validate_password,
+)
 from ..serializers import (
     allocation_public,
     cycle_public,
@@ -264,7 +271,7 @@ def user_detail(user_id: str, request: Request) -> dict[str, Any]:
     require_admin(request)
     uid = parse_oid(user_id, "user_id")
     user = db.users.find_one({"_id": uid})
-    if not user or user.get("role") == "admin":
+    if not user or user.get("role") != "user":
         api_error(404, "USER_NOT_FOUND", "User not found.")
     packages = {p["_id"]: p.get("name", "") for p in db.packages.find({})}
     allocations = list(db.account_allocations.find({"user_id": uid}))
@@ -356,6 +363,113 @@ def update_user_status(user_id: str, payload: UserStatusIn, request: Request) ->
         )
     log_admin(admin, f"user_{payload.status}", "user", uid, f"{user.get('email')} -> {payload.status}")
     return {"message": f"User {payload.status}.", "status": payload.status}
+
+
+# ------------------------------------------------------ owner / administrator accounts
+
+
+class AdminAccountIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=80)
+    email: EmailStr
+    password: str
+
+
+class AdminStatusIn(BaseModel):
+    status: str
+
+
+def _admin_account_public(user: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(user["_id"]),
+        "full_name": user.get("full_name", ""),
+        "email": user.get("email", ""),
+        "role": user.get("role", "admin"),
+        "status": user.get("status", "active"),
+        "created_at": user.get("created_at"),
+        "last_login_at": user.get("last_login_at"),
+    }
+
+
+@router.get("/owner/admins")
+def owner_list_admins(request: Request) -> dict[str, Any]:
+    owner = require_owner(request)
+    items = [
+        _admin_account_public(u)
+        for u in db.users.find({"role": {"$in": ["admin", "owner"]}}).sort("created_at", 1)
+    ]
+    return {"items": items, "owner_id": str(owner["_id"])}
+
+
+@router.post("/owner/admins", status_code=201)
+def owner_create_admin(payload: AdminAccountIn, request: Request) -> dict[str, Any]:
+    owner = require_owner(request)
+    full_name = " ".join(clean_str(payload.full_name, 80).split())
+    email = normalize_email(payload.email)
+    if len(full_name) < 2:
+        api_error(422, "VALIDATION_ERROR", "Enter the administrator's full name.", {"full_name": "Enter at least 2 characters"})
+    validate_password(payload.password)
+    if db.users.find_one({"email": email}):
+        api_error(409, "EMAIL_IN_USE", "An account with this email already exists.", {"email": "Email already registered"})
+    now = utcnow()
+    doc = {
+        "full_name": full_name,
+        "email": email,
+        "password_hash": hash_password(payload.password),
+        "discord_username": "",
+        "role": "admin",
+        "is_verified": True,
+        "verified_at": now,
+        "status": "active",
+        "created_at": now,
+        "updated_at": now,
+        "last_login_at": None,
+        "created_by": owner["_id"],
+    }
+    try:
+        result = db.users.insert_one(doc)
+    except Exception as exc:
+        if "duplicate key" in str(exc).lower() or exc.__class__.__name__ == "DuplicateKeyError":
+            api_error(409, "EMAIL_IN_USE", "An account with this email already exists.", {"email": "Email already registered"})
+        raise
+    doc["_id"] = result.inserted_id
+    log_admin(owner, "admin_created", "admin", result.inserted_id, email)
+    return {"message": f"Administrator account created for {email}.", "admin": _admin_account_public(doc)}
+
+
+@router.patch("/owner/admins/{admin_id}")
+def owner_update_admin(admin_id: str, payload: AdminStatusIn, request: Request) -> dict[str, Any]:
+    owner = require_owner(request)
+    if payload.status not in ("active", "suspended"):
+        api_error(422, "VALIDATION_ERROR", "Status must be active or suspended.", {"status": "Invalid status"})
+    uid = parse_oid(admin_id, "admin_id")
+    target = db.users.find_one({"_id": uid})
+    if not target or target.get("role") not in ("admin", "owner"):
+        api_error(404, "ADMIN_NOT_FOUND", "Administrator not found.")
+    if target.get("role") == "owner" or target["_id"] == owner["_id"]:
+        api_error(403, "OWNER_PROTECTED", "The owner account cannot be changed from administrator management.")
+    if target.get("status") == payload.status:
+        return {"message": "No change.", "status": payload.status}
+    now = utcnow()
+    db.users.update_one({"_id": uid}, {"$set": {"status": payload.status, "updated_at": now}})
+    if payload.status == "suspended":
+        revoke_all_sessions(uid)
+    log_admin(owner, f"admin_{payload.status}", "admin", uid, target.get("email", ""))
+    return {"message": f"Administrator {payload.status}.", "status": payload.status}
+
+
+@router.delete("/owner/admins/{admin_id}")
+def owner_delete_admin(admin_id: str, request: Request) -> dict[str, Any]:
+    owner = require_owner(request)
+    uid = parse_oid(admin_id, "admin_id")
+    target = db.users.find_one({"_id": uid})
+    if not target or target.get("role") not in ("admin", "owner"):
+        api_error(404, "ADMIN_NOT_FOUND", "Administrator not found.")
+    if target.get("role") == "owner" or target["_id"] == owner["_id"]:
+        api_error(403, "OWNER_PROTECTED", "The owner account cannot be removed.")
+    revoke_all_sessions(uid)
+    db.users.delete_one({"_id": uid})
+    log_admin(owner, "admin_removed", "admin", uid, target.get("email", ""))
+    return {"message": "Administrator account removed."}
 
 
 # ---------------------------------------------------------------- interests

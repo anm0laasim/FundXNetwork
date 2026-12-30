@@ -241,10 +241,30 @@ def require_verified(request: Request) -> dict[str, Any]:
     return user
 
 
+ROLE_OWNER = "owner"
+ROLE_ADMIN = "admin"
+ADMIN_ROLES = (ROLE_ADMIN, ROLE_OWNER)
+
+
+def is_admin(user: dict[str, Any] | None) -> bool:
+    return bool(user) and user.get("role") in ADMIN_ROLES
+
+
+def is_owner(user: dict[str, Any] | None) -> bool:
+    return bool(user) and user.get("role") == ROLE_OWNER
+
+
 def require_admin(request: Request) -> dict[str, Any]:
     user = get_current_user(request)
-    if user.get("role") != "admin":
+    if not is_admin(user):
         api_error(403, "ADMIN_REQUIRED", "Administrator access is required.")
+    return user
+
+
+def require_owner(request: Request) -> dict[str, Any]:
+    user = get_current_user(request)
+    if not is_owner(user):
+        api_error(403, "OWNER_REQUIRED", "Only the FundX Network owner can perform this action.")
     return user
 
 

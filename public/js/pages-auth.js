@@ -42,7 +42,7 @@ async function pageLogin() {
         <button class="btn" type="submit" style="width:100%;margin-top:8px">Login</button>
         <div class="ms" role="alert"></div>
         <button type="button" class="btn o" id="resendBtn" style="display:none;margin-top:8px;width:100%" onclick="resendLoginVerification(this)">Resend verification email</button>
-        <p class="m" style="margin-top:14px"><a href="#forgot-password">Forgot password?</a> &middot; <a href="#register">Create an account</a></p>
+        <p class="m" style="margin-top:14px"><a href="#forgot-password">Forgot password?</a> &middot; <a href="#register">Create a customer account</a></p>
       </form>`,
     ),
   );
@@ -72,7 +72,7 @@ async function submitLogin(ev) {
       ME = res.user;
       pendingVerifyEmail = "";
       T("Signed in successfully.");
-      go(res.user.role === "admin" ? "admin-dashboard" : "client-dashboard");
+      go(isAdminRole(res.user.role) ? "admin-dashboard" : "client-dashboard");
     } catch (err) {
       formMsg(form, err.message, "e");
       if (err.code === "EMAIL_NOT_VERIFIED") {
@@ -109,7 +109,8 @@ async function pageRegister() {
     authCard(
       "Create your account",
       "Join FundX Network and start exploring participation packages.",
-      `<form id="regForm" onsubmit="submitRegister(event)" novalidate>
+      `<p class="m" style="margin-top:0">This form creates a customer account only. Administrator accounts are created exclusively by the FundX Network owner from the Admin Panel.</p>
+      <form id="regForm" onsubmit="submitRegister(event)" novalidate>
         <label for="rName">Full name</label><input id="rName" name="full_name" autocomplete="name" required><em data-f="full_name"></em>
         <label for="rEmail">Email</label><input id="rEmail" name="email" type="email" autocomplete="email" required><em data-f="email"></em>
         <label for="rDiscord">Discord username (optional)</label><input id="rDiscord" name="discord_username" autocomplete="off" placeholder="username"><em data-f="discord_username"></em>

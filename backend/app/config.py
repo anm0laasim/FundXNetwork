@@ -76,6 +76,8 @@ class Settings:
         self.max_upload_bytes: int = self.max_upload_mb * 1024 * 1024
         self.s3_bucket: str = os.environ.get("S3_BUCKET", "").strip()
         self.s3_prefix: str = os.environ.get("S3_PREFIX", "fundx-proofs").strip("/")
+        self.blob_token: str = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
+        self.storage_backend: str = os.environ.get("STORAGE_BACKEND", "auto").strip().lower() or "auto"
 
         self.admin_email: str = os.environ.get("ADMIN_EMAIL", "admin@fundxnetwork.com").strip().lower()
         self.admin_password: str = os.environ.get("ADMIN_PASSWORD", "").strip()

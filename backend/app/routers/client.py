@@ -10,6 +10,7 @@ from ..email_service import add_in_app, notify_admins, send_email
 from ..security import (
     get_current_user,
     hash_password,
+    is_admin,
     issue_session,
     revoke_all_sessions,
     require_verified,
@@ -345,7 +346,7 @@ def my_payments(request: Request) -> dict[str, Any]:
 def get_payment(payment_id: str, request: Request) -> dict[str, Any]:
     user = get_current_user(request)
     payment = db.payments.find_one({"_id": parse_oid(payment_id, "payment_id")})
-    if not payment or (payment.get("user_id") != user["_id"] and user.get("role") != "admin"):
+    if not payment or (payment.get("user_id") != user["_id"] and not is_admin(user)):
         api_error(404, "PAYMENT_NOT_FOUND", "Payment not found.")
     return {"payment": payment_public(payment)}
 

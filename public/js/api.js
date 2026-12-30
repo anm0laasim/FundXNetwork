@@ -60,6 +60,11 @@ let SITE = null;
 let SITE_AT = 0;
 let refreshing = null;
 
+const ADMIN_ROLES = ["admin", "owner"];
+const isAdminRole = (role) => ADMIN_ROLES.includes(role);
+const isAdmin = () => !!ME && isAdminRole(ME.role);
+const isOwner = () => !!ME && ME.role === "owner";
+
 function tryRefresh() {
   if (!refreshing) {
     refreshing = fetch("/api/auth/refresh", { method: "POST", credentials: "same-origin" })

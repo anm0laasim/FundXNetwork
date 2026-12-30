@@ -37,11 +37,11 @@ function navBar(site) {
     return `<a href="#${id}"${active}>${labelOf(id)}</a>`;
   }).join("");
   const auth = ME
-    ? `<a class="btn o" href="#${ME.role === "admin" ? "admin-dashboard" : "client-dashboard"}">${ME.role === "admin" ? "Admin Panel" : "Dashboard"}</a><button class="btn" onclick="signOut()">Sign Out</button>`
+    ? `<a class="btn o" href="#${isAdmin() ? "admin-dashboard" : "client-dashboard"}">${isAdmin() ? "Admin Panel" : "Dashboard"}</a><button class="btn" onclick="signOut()">Sign Out</button>`
     : `<a class="btn o" href="#login">Login</a><a class="btn" href="#register">Get Started</a>`;
   const drLinks = PUB.map(([id, label]) => `<a href="#${id}" onclick="closeMenu()">${label}</a>`).join("");
   const drAuth = ME
-    ? `<a href="#${ME.role === "admin" ? "admin-dashboard" : "client-dashboard"}" onclick="closeMenu()">${ME.role === "admin" ? "Admin Panel" : "Dashboard"}</a><button class="btn" onclick="signOut()">Sign Out</button>`
+    ? `<a href="#${isAdmin() ? "admin-dashboard" : "client-dashboard"}" onclick="closeMenu()">${isAdmin() ? "Admin Panel" : "Dashboard"}</a><button class="btn" onclick="signOut()">Sign Out</button>`
     : `<a href="#login" onclick="closeMenu()">Login</a><a class="btn" href="#register" onclick="closeMenu()">Get Started</a>`;
   return `<div class="bn">${esc(s.announcement || "Bigger opportunities. Smaller budgets.")}<a href="#packages">View Packages</a></div>
   <header class="nav"><div class="w">
@@ -119,7 +119,7 @@ function pkgCard(p) {
       <li>Three winners per package per cycle once ${p.min_required} confirmed participants are reached.</li>
       <li>Entry valid for one giveaway cycle only.</li>
     </ul>
-    <a class="btn" href="${ME ? (ME.role === "admin" ? "#admin-packages" : "#client-packages") : "#register"}">${ME && ME.role === "user" ? "Show Interest" : ME ? "Manage Package" : "Get Started"}</a>
+    <a class="btn" href="${ME ? (isAdmin() ? "#admin-packages" : "#client-packages") : "#register"}">${ME && !isAdmin() ? "Show Interest" : ME ? "Manage Package" : "Get Started"}</a>
     <a class="btn o" href="#how-it-works">How It Works</a>
   </article>`;
 }

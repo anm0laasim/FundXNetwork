@@ -11,6 +11,7 @@ os.environ["ADMIN_EMAIL"] = "admin@fundxnetwork.com"
 os.environ["ADMIN_PASSWORD"] = "Admin-Test-Pass-2026!"
 os.environ["ADMIN_NAME"] = "Test Admin"
 os.environ["UPLOAD_DIR"] = "/tmp/fundx-test-uploads"
+os.environ["STORAGE_BACKEND"] = "local"
 os.environ["FRONTEND_URL"] = "https://fundx.test"
 
 import pytest
