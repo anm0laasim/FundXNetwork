@@ -51,7 +51,7 @@ CONTENT_KINDS: dict[str, dict[str, Any]] = {
     },
     "partner_firms": {
         "collection": "partner_firms",
-        "fields": {"name": str, "account_types": list, "sizes": str, "logo_url": str, "status": str},
+        "fields": {"name": str, "account_types": list, "sizes": str, "code": str, "logo_url": str, "status": str},
         "required": ["name"],
         "sort": [("name", 1)],
     },

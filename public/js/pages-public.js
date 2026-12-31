@@ -135,12 +135,27 @@ function faqList(faqs, limit) {
     .join("");
 }
 
+function firmCode(f) {
+  if (!f.code) return `<p class="m" style="margin:8px 0 0">Affiliate / discount code coming soon.</p>`;
+  return `<div style="margin-top:10px">
+    <small>Affiliate / discount code</small>
+    <div class="row" style="margin-top:4px">
+      <code class="tag" style="border-style:solid;font-family:ui-monospace,monospace;font-size:14px;font-weight:700;padding:4px 12px">${esc(f.code)}</code>
+      <button class="btn o s" type="button" data-code="${esc(f.code)}" onclick="copyText(this.dataset.code)" aria-label="Copy ${esc(f.name)} discount code">Copy code</button>
+    </div>
+  </div>`;
+}
+
 function firmsGrid(firms) {
   if (!firms.length) return `<div class="empty">Partner firms will be announced here.</div>`;
   return `<div class="g3">${firms
     .map(
       (f) =>
-        `<div class="card"><div style="height:56px;border:1px dashed var(--ln);border-radius:10px;display:grid;place-items:center" class="m">${esc(f.name)}</div><h3>${esc(f.name)}</h3><p class="m">${esc(f.sizes || "Account sizes are published by the admin team.")}</p>${(f.account_types || []).length ? `<div class="pill-list">${f.account_types.map((a) => `<span class="chip">${esc(a)}</span>`).join("")}</div>` : ""}</div>`,
+        `<article class="card">${
+          f.logo_url
+            ? `<div style="height:56px;display:grid;place-items:center"><img src="${esc(f.logo_url)}" alt="${esc(f.name)} logo" style="max-height:48px;max-width:180px"></div>`
+            : `<div style="height:56px;border:1px dashed var(--ln);border-radius:10px;display:grid;place-items:center" class="m">${esc(f.name)}</div>`
+        }<h3>${esc(f.name)}</h3>${firmCode(f)}<p class="m">${esc(f.sizes || "Account sizes are published by the admin team.")}</p>${(f.account_types || []).length ? `<div class="pill-list">${f.account_types.map((a) => `<span class="chip">${esc(a)}</span>`).join("")}</div>` : ""}</article>`,
     )
     .join("")}</div>`;
 }
@@ -350,7 +365,29 @@ async function pagePaymentInstructions() {
 async function pagePartnerFirms() {
   const site = await loadSite(true);
   setTitle("Partner Firms");
-  render(pubShell(site, "Partner Firms", "Winners may select any firm approved by FundX administrators.", firmsGrid(site.firms)));
+  const firms = site.firms || [];
+  render(
+    pubShell(
+      site,
+      "Partner Firms",
+      "Winners may select any firm approved by FundX administrators. Use the affiliate / discount code shown for each firm when you register with that partner.",
+      `${firms.length ? `<p class="m">${firms.length} approved partner firm${firms.length === 1 ? "" : "s"}</p>` : ""}
+      ${firmsGrid(firms)}
+      <div class="card" style="margin-top:18px">
+        <h3 style="margin-top:0">How to use your affiliate / discount code</h3>
+        <ul class="m">
+          <li>Choose the partner firm you want to join from the list above.</li>
+          <li>Copy the affiliate / discount code shown next to that firm and enter it when you sign up or check out on the firm's website.</li>
+          <li>Each firm has its own code, and account types, sizes and rules are set by that partner firm.</li>
+          <li>Codes are managed by FundX administrators. If a code is missing, check back soon or contact support.</li>
+        </ul>
+        <div class="ch">
+          <a class="btn o" href="#contact">Contact support</a>
+          <a class="btn" href="${ME ? (isAdmin() ? "#admin-partner-firms" : "#client-dashboard") : "#register"}">${ME ? (isAdmin() ? "Manage partner firms" : "Go to your dashboard") : "Join FundX Network"}</a>
+        </div>
+      </div>`,
+    ),
+  );
 }
 
 async function pageAccountTypes() {

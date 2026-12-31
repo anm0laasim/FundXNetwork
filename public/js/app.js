@@ -66,6 +66,7 @@ async function signOut() {
     /* ignore */
   }
   resetSessionState();
+  AUTH_NOTICE = "";
   clientDashCache = null;
   SITE = null;
   T("Signed out.");

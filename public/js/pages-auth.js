@@ -29,6 +29,8 @@ async function pageLogin() {
   setTitle("Login");
   await loadSite().catch(() => null);
   pendingVerifyEmail = "";
+  const notice = AUTH_NOTICE;
+  AUTH_NOTICE = "";
   render(
     authCard(
       "Login",
@@ -40,7 +42,7 @@ async function pageLogin() {
         <em data-f="password"></em>
         <label style="display:flex;align-items:center;gap:6px;margin-top:10px"><input type="checkbox" name="remember_me"> Remember me for 30 days</label>
         <button class="btn" type="submit" style="width:100%;margin-top:8px">Login</button>
-        <div class="ms" role="alert"></div>
+        <div class="ms${notice ? " e" : ""}" role="alert">${esc(notice)}</div>
         <button type="button" class="btn o" id="resendBtn" style="display:none;margin-top:8px;width:100%" onclick="resendLoginVerification(this)">Resend verification email</button>
         <p class="m" style="margin-top:14px"><a href="#forgot-password">Forgot password?</a> &middot; <a href="#register">Create a customer account</a></p>
       </form>`,
@@ -72,6 +74,7 @@ async function submitLogin(ev) {
       ME = res.user;
       ME_ERROR = null;
       ME_CHECKED = true;
+      AUTH_NOTICE = "";
       applySessionMeta(res);
       pendingVerifyEmail = "";
       T("Signed in successfully.");

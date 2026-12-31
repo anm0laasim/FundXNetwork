@@ -685,10 +685,13 @@ def test_content_and_settings_admin(outbox, state):
     assert any(f["question"] == "Do you accept cards?" for f in faqs)
     assert admin.delete(f"/api/admin/content/faqs/{faq_id}").status_code == 200
 
-    res = admin.post("/api/admin/content/partner_firms", json={"name": "E8 Markets", "sizes": "$10K - $100K"})
+    res = admin.post("/api/admin/content/partner_firms", json={"name": "E8 Markets", "sizes": "$10K - $100K", "code": "FUNDX15"})
     assert res.status_code == 201
     firm_id = res.json()["item"]["id"]
-    assert any(f["name"] == "E8 Markets" for f in state["u1"].get("/api/public/partner-firms").json()["items"])
+    assert any(f["name"] == "E8 Markets" and f["code"] == "FUNDX15" for f in state["u1"].get("/api/public/partner-firms").json()["items"])
+    res = admin.patch(f"/api/admin/content/partner_firms/{firm_id}", json={"code": "FUNDX20"})
+    assert res.status_code == 200
+    assert res.json()["item"]["code"] == "FUNDX20"
     assert admin.delete(f"/api/admin/content/partner_firms/{firm_id}").status_code == 200
 
     res = admin.put("/api/admin/settings", json={"settings": {"announcement": "Updated announcement", "support_email": "help@fundxnetwork.com"}})

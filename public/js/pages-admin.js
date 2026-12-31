@@ -110,7 +110,8 @@ async function renderAdmin(route) {
     }
   }
   if (!ME) {
-    T("Please sign in to open the Admin Panel.", "e");
+    AUTH_NOTICE = AUTH_NOTICE || "Please sign in to open the Admin Panel.";
+    T(AUTH_NOTICE, "e");
     return go(`login?next=${encodeURIComponent(route)}`);
   }
   if (!isAdmin()) {
@@ -137,7 +138,8 @@ async function renderAdmin(route) {
     if (err.sessionExpired || err.status === 401) {
       ME = null;
       ME_CHECKED = true;
-      T(err.message || "Your session has expired. Please sign in again.", "e");
+      AUTH_NOTICE = err.message || "Your session has expired. Please sign in again.";
+      T(AUTH_NOTICE, "e");
       return go(`login?next=${encodeURIComponent(route)}`);
     }
     if (err.status === 403) {
@@ -1244,14 +1246,15 @@ const CONTENT_CONF = {
   partner_firms: {
     title: "Partner Firms",
     sub: "Prop firms winners may choose from.",
-    cols: ["Name", "Sizes", "Account types", "Status"],
-    row: (f) => [`<b>${esc(f.name)}</b>`, esc(f.sizes || "—"), (f.account_types || []).map((a) => `<span class="chip">${esc(a)}</span>`).join("") || "—", bd(f.status)],
+    cols: ["Name", "Discount code", "Sizes", "Account types", "Status"],
+    row: (f) => [`<b>${esc(f.name)}</b>`, f.code ? `<code>${esc(f.code)}</code>` : "—", esc(f.sizes || "—"), (f.account_types || []).map((a) => `<span class="chip">${esc(a)}</span>`).join("") || "—", bd(f.status)],
     fields: (item) => `
       <label for="cfName">Firm name</label><input id="cfName" name="name" value="${esc(item ? item.name : "")}" required><em data-f="name"></em>
+      <label for="cfCode">Affiliate / discount code</label><input id="cfCode" name="code" value="${esc(item ? item.code || "" : "")}" placeholder="e.g. FUNDX"><em data-f="code"></em>
       <label for="cfSizes">Account sizes</label><input id="cfSizes" name="sizes" value="${esc(item ? item.sizes : "")}" placeholder="e.g. $10K – $100K">
       <label for="cfTypes">Account types (comma separated)</label><input id="cfTypes" name="account_types" value="${esc(item ? (item.account_types || []).join(", ") : "")}" placeholder="Instant Funding, 1-Step Challenge">
       <label for="cfStatus">Status</label><select id="cfStatus" name="status"><option value="enabled" ${!item || item.status === "enabled" ? "selected" : ""}>Enabled</option><option value="disabled" ${item && item.status === "disabled" ? "selected" : ""}>Disabled</option></select>`,
-    collect: (form) => ({ name: form.name.value.trim(), sizes: form.sizes.value.trim(), account_types: form.account_types.value.split(",").map((x) => x.trim()).filter(Boolean), status: form.status.value }),
+    collect: (form) => ({ name: form.name.value.trim(), code: form.code.value.trim(), sizes: form.sizes.value.trim(), account_types: form.account_types.value.split(",").map((x) => x.trim()).filter(Boolean), status: form.status.value }),
   },
   account_types: {
     title: "Account Types",

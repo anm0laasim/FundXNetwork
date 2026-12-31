@@ -66,7 +66,19 @@ def public_faqs() -> dict[str, Any]:
 @router.get("/public/partner-firms")
 def public_firms() -> dict[str, Any]:
     items = list(db.partner_firms.find({"status": "enabled"}).sort("name", 1))
-    return {"items": [{"id": str(f["_id"]), "name": f.get("name", ""), "sizes": f.get("sizes", ""), "account_types": f.get("account_types", [])} for f in items]}
+    return {
+        "items": [
+            {
+                "id": str(f["_id"]),
+                "name": f.get("name", ""),
+                "sizes": f.get("sizes", ""),
+                "code": f.get("code", ""),
+                "logo_url": f.get("logo_url", ""),
+                "account_types": f.get("account_types", []),
+            }
+            for f in items
+        ]
+    }
 
 
 @router.get("/public/account-types")

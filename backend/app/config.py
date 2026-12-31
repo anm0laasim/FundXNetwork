@@ -64,6 +64,8 @@ class Settings:
             if o.strip()
         ]
         self.cookie_secure: str = os.environ.get("COOKIE_SECURE", "auto").strip().lower()
+        cookie_samesite = os.environ.get("COOKIE_SAMESITE", "auto").strip().lower()
+        self.cookie_samesite: str = cookie_samesite if cookie_samesite in {"auto", "lax", "none"} else "auto"
 
         self.resend_api_key: str = os.environ.get("RESEND_API_KEY", "").strip()
         self.resend_email_domain: str = os.environ.get("RESEND_EMAIL_DOMAIN", "").strip()

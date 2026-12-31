@@ -80,7 +80,8 @@ async function renderClient(route) {
     if (err.sessionExpired || err.status === 401) {
       ME = null;
       ME_CHECKED = true;
-      T(err.message || "Your session has expired. Please sign in again.", "e");
+      AUTH_NOTICE = err.message || "Your session has expired. Please sign in again.";
+      T(AUTH_NOTICE, "e");
       return go(`login?next=${encodeURIComponent(route)}`);
     }
     render(

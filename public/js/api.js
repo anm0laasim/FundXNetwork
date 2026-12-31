@@ -58,6 +58,7 @@ const bd = (s) => {
 let ME = null;
 let ME_ERROR = null;
 let ME_CHECKED = false;
+let AUTH_NOTICE = "";
 let SITE = null;
 let SITE_AT = 0;
 let refreshing = null;
@@ -207,6 +208,7 @@ async function api(path, opts = {}) {
   }
 
   if (res.status === 401 && !opts._retried && !skipRefresh) {
+    const hadSession = !!ME;
     const r = await refreshSession();
     if (r.ok) return api(path, { ...opts, _retried: true });
     if (!r.terminal) {
@@ -221,6 +223,7 @@ async function api(path, opts = {}) {
     err.code = r.code || "SESSION_EXPIRED";
     err.status = 401;
     err.sessionExpired = true;
+    if (hadSession) AUTH_NOTICE = err.message;
     throw err;
   }
 

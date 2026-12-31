@@ -87,14 +87,28 @@ def _cookie_secure(request: Request) -> bool:
     return proto.split(",")[0].strip().lower() == "https"
 
 
+def _cookie_attrs(request: Request) -> tuple[bool, str]:
+    # Previews embed the app in a cross-site iframe, where SameSite=Lax cookies
+    # are never sent on API requests. SameSite=None keeps the session alive in
+    # embedded contexts and still requires Secure, so only use it over HTTPS.
+    secure = _cookie_secure(request)
+    mode = settings.cookie_samesite
+    if mode == "none":
+        return True, "none"
+    if mode == "lax":
+        return secure, "lax"
+    return (secure, "none") if secure else (False, "lax")
+
+
 def _set_cookie(response: Response, request: Request, key: str, value: str, max_age: int) -> None:
+    secure, samesite = _cookie_attrs(request)
     response.set_cookie(
         key=key,
         value=value,
         max_age=max_age,
         httponly=True,
-        secure=_cookie_secure(request),
-        samesite="lax",
+        secure=secure,
+        samesite=samesite,
         path="/",
     )
 
@@ -176,9 +190,12 @@ def revoke_all_sessions(user_id: ObjectId) -> None:
 
 
 def clear_session_cookies(response: Response, request: Request | None = None) -> None:
-    secure = _cookie_secure(request) if request is not None else False
+    if request is not None:
+        secure, samesite = _cookie_attrs(request)
+    else:
+        secure, samesite = False, "lax"
     for key in (ACCESS_COOKIE, REFRESH_COOKIE):
-        response.delete_cookie(key, path="/", secure=secure, httponly=True, samesite="lax")
+        response.delete_cookie(key, path="/", secure=secure, httponly=True, samesite=samesite)
 
 
 def create_email_token(user_id: ObjectId, kind: str, minutes: int) -> str:

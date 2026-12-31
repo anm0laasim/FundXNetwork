@@ -170,7 +170,7 @@ def _seed_content() -> None:
     if db.partner_firms.count_documents({}) == 0:
         db.partner_firms.insert_many(
             [
-                {"name": n, "account_types": [], "sizes": "", "logo_url": "", "status": "enabled", "created_at": now, "updated_at": now}
+                {"name": n, "account_types": [], "sizes": "", "code": "", "logo_url": "", "status": "enabled", "created_at": now, "updated_at": now}
                 for n in DEFAULT_FIRMS
             ]
         )
