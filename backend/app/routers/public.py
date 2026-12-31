@@ -45,16 +45,55 @@ def get_package(package_id: str) -> dict[str, Any]:
 @router.get("/public/site")
 def public_site() -> dict[str, Any]:
     settings_docs = {doc["_id"]: doc.get("value", "") for doc in db.settings.find({})}
+    verified_users = list(
+        db.users.find({"role": "user", "is_verified": True, "status": "active"}, {"country": 1})
+    )
+    countries = {
+        str(u.get("country", "")).strip()
+        for u in verified_users
+        if str(u.get("country", "")).strip()
+    }
+    active_packages = list(db.packages.find({"status": "active"}))
+    package_values = {p["_id"]: int(p.get("opportunity_value") or 0) for p in active_packages}
+    allocated = list(
+        db.account_allocations.find({"status": {"$in": ["account_assigned", "completed"]}}, {"package_id": 1})
+    )
     stats = {
-        "members": db.users.count_documents({"role": "user", "is_verified": True, "status": "active"}),
+        "members": len(verified_users),
         "cycles_completed": db.cycles.count_documents({"status": "completed"}),
         "winners": db.cycle_participants.count_documents({"result": "won"})
         + db.giveaway_participants.count_documents({"is_winner": True}),
-        "accounts_allocated": db.account_allocations.count_documents(
-            {"status": {"$in": ["account_assigned", "completed"]}}
-        ),
+        "accounts_allocated": len(allocated),
+        "traders": len(verified_users),
+        "countries": len(countries),
+        "rewards_allocated": sum(package_values.get(a.get("package_id"), 0) for a in allocated),
+        "opportunity_pool": sum(package_values.values()),
     }
     return {"settings": settings_docs, "stats": stats}
+
+
+@router.get("/public/reviews")
+def public_reviews() -> dict[str, Any]:
+    items = list(db.reviews.find({"status": "published"}).sort("created_at", -1).limit(24))
+    out = []
+    for r in items:
+        try:
+            rating = max(1, min(5, int(r.get("rating") or 0)))
+        except (TypeError, ValueError):
+            rating = 0
+        out.append(
+            {
+                "id": str(r["_id"]),
+                "name": str(r.get("name", "")),
+                "country": str(r.get("country", "")),
+                "rating": rating,
+                "title": str(r.get("title", "")),
+                "body": str(r.get("body") or r.get("message") or ""),
+                "package": str(r.get("package", "")),
+                "created_at": r.get("created_at"),
+            }
+        )
+    return {"items": out}
 
 
 @router.get("/public/faqs")
@@ -74,6 +113,8 @@ def public_firms() -> dict[str, Any]:
                 "sizes": f.get("sizes", ""),
                 "code": f.get("code", ""),
                 "logo_url": f.get("logo_url", ""),
+                "website_url": f.get("website_url", ""),
+                "offers": f.get("offers", ""),
                 "account_types": f.get("account_types", []),
             }
             for f in items

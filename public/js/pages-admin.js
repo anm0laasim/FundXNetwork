@@ -1251,10 +1251,13 @@ const CONTENT_CONF = {
     fields: (item) => `
       <label for="cfName">Firm name</label><input id="cfName" name="name" value="${esc(item ? item.name : "")}" required><em data-f="name"></em>
       <label for="cfCode">Affiliate / discount code</label><input id="cfCode" name="code" value="${esc(item ? item.code || "" : "")}" placeholder="e.g. FUNDX"><em data-f="code"></em>
+      <label for="cfSite">Website link</label><input id="cfSite" name="website_url" value="${esc(item ? item.website_url || "" : "")}" placeholder="https://partnerfirm.com"><em data-f="website_url"></em>
+      <label for="cfOffers">Available offers</label><textarea id="cfOffers" name="offers" rows="2" placeholder="e.g. 20% off any challenge with code FUNDX">${esc(item ? item.offers || "" : "")}</textarea><em data-f="offers"></em>
+      <label for="cfLogo">Logo URL</label><input id="cfLogo" name="logo_url" value="${esc(item ? item.logo_url || "" : "")}" placeholder="https://partnerfirm.com/logo.png"><em data-f="logo_url"></em>
       <label for="cfSizes">Account sizes</label><input id="cfSizes" name="sizes" value="${esc(item ? item.sizes : "")}" placeholder="e.g. $10K – $100K">
       <label for="cfTypes">Account types (comma separated)</label><input id="cfTypes" name="account_types" value="${esc(item ? (item.account_types || []).join(", ") : "")}" placeholder="Instant Funding, 1-Step Challenge">
       <label for="cfStatus">Status</label><select id="cfStatus" name="status"><option value="enabled" ${!item || item.status === "enabled" ? "selected" : ""}>Enabled</option><option value="disabled" ${item && item.status === "disabled" ? "selected" : ""}>Disabled</option></select>`,
-    collect: (form) => ({ name: form.name.value.trim(), code: form.code.value.trim(), sizes: form.sizes.value.trim(), account_types: form.account_types.value.split(",").map((x) => x.trim()).filter(Boolean), status: form.status.value }),
+    collect: (form) => ({ name: form.name.value.trim(), code: form.code.value.trim(), website_url: form.website_url.value.trim(), offers: form.offers.value.trim(), logo_url: form.logo_url.value.trim(), sizes: form.sizes.value.trim(), account_types: form.account_types.value.split(",").map((x) => x.trim()).filter(Boolean), status: form.status.value }),
   },
   account_types: {
     title: "Account Types",

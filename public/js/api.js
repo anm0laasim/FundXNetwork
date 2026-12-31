@@ -423,6 +423,13 @@ function render(html) {
   app.innerHTML = html;
   const first = app.firstElementChild;
   if (first && first.classList.contains("page-fade")) first.classList.add("in");
+  if (typeof initSiteUI === "function") {
+    try {
+      initSiteUI();
+    } catch (err) {
+      console.error("[v0] initSiteUI failed", err);
+    }
+  }
 }
 
 function loadingView(label = "Loading…") {

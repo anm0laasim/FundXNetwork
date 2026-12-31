@@ -51,7 +51,7 @@ CONTENT_KINDS: dict[str, dict[str, Any]] = {
     },
     "partner_firms": {
         "collection": "partner_firms",
-        "fields": {"name": str, "account_types": list, "sizes": str, "code": str, "logo_url": str, "status": str},
+        "fields": {"name": str, "account_types": list, "sizes": str, "code": str, "logo_url": str, "website_url": str, "offers": str, "status": str},
         "required": ["name"],
         "sort": [("name", 1)],
     },
@@ -85,7 +85,7 @@ def _clean_content(kind: str, raw: dict[str, Any], partial: bool = False) -> dic
             continue
         value = raw[field]
         if ftype is str:
-            out[field] = clean_str(value, 2000 if field in ("answer", "instructions", "description") else 200)
+            out[field] = clean_str(value, 2000 if field in ("answer", "instructions", "description", "offers") else 200)
         elif ftype is int:
             try:
                 out[field] = int(value)

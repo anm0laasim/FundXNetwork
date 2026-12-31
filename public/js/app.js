@@ -1,5 +1,7 @@
 const PUBLIC_ROUTES = {
   home: pageHome,
+  buy: pageBuyChallenge,
+  "buy-challenge": pageBuyChallenge,
   about: pageAbout,
   packages: pagePackages,
   "how-it-works": pageHow,
@@ -40,6 +42,7 @@ function go(hash) {
 async function route() {
   const { path, params } = parseHash();
   closeMenu();
+  X();
   try {
     if (path === "home") return await pageHome();
     if (PUBLIC_ROUTES[path]) return await PUBLIC_ROUTES[path]();
