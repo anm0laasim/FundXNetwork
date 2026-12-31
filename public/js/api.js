@@ -56,47 +56,174 @@ const bd = (s) => {
 };
 
 let ME = null;
+let ME_ERROR = null;
+let ME_CHECKED = false;
 let SITE = null;
 let SITE_AT = 0;
 let refreshing = null;
+let refreshTimer = null;
+let tokenExpiresAt = 0;
 
 const ADMIN_ROLES = ["admin", "owner"];
 const isAdminRole = (role) => ADMIN_ROLES.includes(role);
 const isAdmin = () => !!ME && isAdminRole(ME.role);
 const isOwner = () => !!ME && ME.role === "owner";
 
-function tryRefresh() {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const RETRY_STATUS = [500, 502, 503, 504];
+const RETRY_DELAYS = [400, 900, 1800, 3200, 4500];
+
+async function readJsonSafe(res) {
+  try {
+    return await res.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+function scheduleRefresh(seconds) {
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  if (!seconds || seconds <= 0) return;
+  tokenExpiresAt = Date.now() + seconds * 1000;
+  const run = async () => {
+    const r = await refreshSession();
+    if (!r.ok && !r.terminal) {
+      scheduleRefresh(75);
+    } else if (!r.ok) {
+      tokenExpiresAt = 0;
+    }
+  };
+  refreshTimer = setTimeout(run, Math.max(5000, Math.floor(seconds * 1000 * 0.8)));
+}
+
+function applySessionMeta(data) {
+  if (data && typeof data.expires_in === "number" && data.expires_in > 0) scheduleRefresh(data.expires_in);
+}
+
+function resetSessionState() {
+  ME = null;
+  ME_ERROR = null;
+  ME_CHECKED = true;
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  tokenExpiresAt = 0;
+}
+
+async function performRefresh() {
+  // Another tab may have refreshed while this one waited for the lock; reuse that session.
+  let check;
+  try {
+    check = await fetch("/api/auth/me", { credentials: "same-origin" });
+  } catch (e) {
+    return { ok: false, terminal: false, message: "We couldn't reach the server to verify your session. Check your connection and try again." };
+  }
+  if (check.ok) {
+    const d = await readJsonSafe(check);
+    if (d && d.user) {
+      ME = d.user;
+      ME_ERROR = null;
+      applySessionMeta(d);
+    }
+    return { ok: true };
+  }
+  if (check.status >= 500) {
+    return { ok: false, terminal: false, message: "The server is temporarily unavailable, so your session couldn't be refreshed. Please try again in a moment." };
+  }
+
+  let res;
+  try {
+    res = await fetch("/api/auth/refresh", { method: "POST", credentials: "same-origin" });
+  } catch (e) {
+    return { ok: false, terminal: false, message: "We couldn't reach the server to refresh your session. Check your connection and try again." };
+  }
+  const data = await readJsonSafe(res);
+  if (res.ok) {
+    applySessionMeta(data);
+    return { ok: true };
+  }
+  const detail = data && data.detail;
+  const message = typeof detail === "string" ? detail : detail && detail.message;
+  const code = (detail && detail.code) || "HTTP_" + res.status;
+  if (res.status === 401) {
+    return { ok: false, terminal: true, code, message: message || "Your session has expired. Please sign in again." };
+  }
+  if (res.status === 403) {
+    return { ok: false, terminal: true, code, message: message || "This account is not available. Please contact support." };
+  }
+  return { ok: false, terminal: false, message: message || "Your session couldn't be refreshed right now. Please try again." };
+}
+
+function refreshSession() {
   if (!refreshing) {
-    refreshing = fetch("/api/auth/refresh", { method: "POST", credentials: "same-origin" })
-      .then((r) => r.ok)
-      .catch(() => false)
-      .finally(() => {
+    const run = async () => {
+      try {
+        return await performRefresh();
+      } finally {
         refreshing = null;
-      });
+      }
+    };
+    refreshing = navigator.locks && navigator.locks.request
+      ? navigator.locks.request("fx-auth-refresh", run)
+      : run();
   }
   return refreshing;
 }
 
 async function api(path, opts = {}) {
-  const init = { method: opts.method || "GET", credentials: "same-origin", headers: {} };
+  const method = (opts.method || "GET").toUpperCase();
+  const init = { method, credentials: "same-origin", headers: {} };
   if (opts.body instanceof FormData) {
     init.body = opts.body;
   } else if (opts.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(opts.body);
   }
-  let res;
-  try {
-    res = await fetch(path, init);
-  } catch (e) {
-    const err = new Error("Network error. Please check your connection and try again.");
-    err.code = "NETWORK";
+  const authEndpoint = path.startsWith("/api/auth/");
+  const skipRefresh = path.startsWith("/api/auth/login") || path.startsWith("/api/auth/refresh");
+  const delays = method === "GET" && !skipRefresh ? RETRY_DELAYS : [];
+
+  let res = null;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      res = await fetch(path, init);
+    } catch (e) {
+      if (attempt < delays.length) {
+        await sleep(delays[attempt]);
+        continue;
+      }
+      const err = new Error("Network error. Please check your connection and try again.");
+      err.code = "NETWORK";
+      err.transient = true;
+      throw err;
+    }
+    if (attempt < delays.length && RETRY_STATUS.includes(res.status)) {
+      // A structured 500 from the API is a real bug, not a booting upstream.
+      if (res.status === 500 && (res.headers.get("content-type") || "").includes("application/json")) break;
+      await sleep(delays[attempt]);
+      continue;
+    }
+    break;
+  }
+
+  if (res.status === 401 && !opts._retried && !skipRefresh) {
+    const r = await refreshSession();
+    if (r.ok) return api(path, { ...opts, _retried: true });
+    if (!r.terminal) {
+      const err = new Error(r.message || "We couldn't verify your session right now. Please try again.");
+      err.code = "AUTH_CHECK_FAILED";
+      err.status = 0;
+      err.transient = true;
+      throw err;
+    }
+    if (!authEndpoint) ME = null;
+    const err = new Error(r.message || "Your session has expired. Please sign in again.");
+    err.code = r.code || "SESSION_EXPIRED";
+    err.status = 401;
+    err.sessionExpired = true;
     throw err;
   }
-  if (res.status === 401 && !opts._retried && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/refresh")) {
-    const ok = await tryRefresh();
-    if (ok) return api(path, { ...opts, _retried: true });
-  }
+
   let data = null;
   try {
     data = await res.json();
@@ -109,20 +236,33 @@ async function api(path, opts = {}) {
     err.code = (d && d.code) || "HTTP_" + res.status;
     err.fields = (d && d.fields) || {};
     err.status = res.status;
-    if (res.status === 401 && !path.startsWith("/api/auth/")) ME = null;
+    if (RETRY_STATUS.includes(res.status)) err.transient = true;
+    if (res.status === 401 && !authEndpoint) {
+      ME = null;
+      err.sessionExpired = true;
+    }
     throw err;
   }
   return data;
 }
 
 async function loadMe() {
+  ME_ERROR = null;
   try {
     const d = await api("/api/auth/me");
     ME = d.user;
-  } catch (e) {
-    ME = null;
+    ME_CHECKED = true;
+    applySessionMeta(d);
+    return ME;
+  } catch (err) {
+    if (err && (err.sessionExpired || err.status === 401)) {
+      ME = null;
+      ME_CHECKED = true;
+      return null;
+    }
+    ME_ERROR = err || new Error("We couldn't verify your session right now.");
+    return ME;
   }
-  return ME;
 }
 
 async function loadSite(force = false) {

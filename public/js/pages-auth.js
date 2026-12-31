@@ -70,9 +70,19 @@ async function submitLogin(ev) {
         body: { email, password, remember_me: !!form.remember_me.checked },
       });
       ME = res.user;
+      ME_ERROR = null;
+      ME_CHECKED = true;
+      applySessionMeta(res);
       pendingVerifyEmail = "";
       T("Signed in successfully.");
-      go(isAdminRole(res.user.role) ? "admin-dashboard" : "client-dashboard");
+      const fallback = isAdminRole(res.user.role) ? "admin-dashboard" : "client-dashboard";
+      const next = parseHash().params.get("next") || "";
+      const safeNext = /^(admin|client)-[a-z0-9-]+$/.test(next) ? next : "";
+      if (safeNext && !(safeNext.startsWith("admin-") && !isAdminRole(res.user.role))) {
+        go(safeNext);
+      } else {
+        go(fallback);
+      }
     } catch (err) {
       formMsg(form, err.message, "e");
       if (err.code === "EMAIL_NOT_VERIFIED") {

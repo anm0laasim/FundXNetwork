@@ -9,6 +9,7 @@ from ..config import settings
 from ..db import db
 from ..email_service import add_in_app, email_delivery_ok, send_email
 from ..security import (
+    access_expires_in,
     clear_session_cookies,
     consume_email_token,
     create_email_token,
@@ -268,4 +269,4 @@ def reset_password(payload: ResetIn) -> dict[str, Any]:
 @router.get("/me")
 def me(request: Request) -> dict[str, Any]:
     user = get_current_user(request)
-    return {"user": user_public(user)}
+    return {"user": user_public(user), "expires_in": access_expires_in(request)}

@@ -19,6 +19,10 @@ ACCESS_COOKIE = "fx_access"
 REFRESH_COOKIE = "fx_refresh"
 PASSWORD_MIN = 10
 PASSWORD_MAX = 128
+# Two tabs (or a retried request) can present the same refresh token at once.
+# The token that wins rotation is revoked, so the loser gets a short reuse window
+# instead of being signed out.
+REFRESH_REUSE_GRACE = timedelta(seconds=30)
 
 
 def _prehash(password: str) -> bytes:
@@ -108,6 +112,7 @@ def issue_session(user: dict[str, Any], request: Request, response: Response, re
             "remember": bool(remember),
             "revoked": False,
             "revoked_at": None,
+            "revoked_reason": None,
             "created_at": now,
             "expires_at": now + timedelta(days=days),
             "ip": (request.headers.get("x-forwarded-for", request.client.host if request.client else "") or "").split(",")[0].strip(),
@@ -128,10 +133,21 @@ def rotate_session(request: Request, response: Response) -> dict[str, Any]:
     now = utcnow()
     token_doc = db.refresh_tokens.find_one_and_update(
         {"token_hash": token_hash, "revoked": False, "expires_at": {"$gt": now}},
-        {"$set": {"revoked": True, "revoked_at": now}},
+        {"$set": {"revoked": True, "revoked_at": now, "revoked_reason": "rotated"}},
     )
     if not token_doc:
-        clear_session_cookies(response, request)
+        # Only tokens revoked by rotation (never logout/password reset) qualify
+        # for the reuse window. Cookies are intentionally left untouched: a
+        # late/duplicate request must not wipe the browser's live session.
+        token_doc = db.refresh_tokens.find_one(
+            {
+                "token_hash": token_hash,
+                "revoked_reason": "rotated",
+                "revoked_at": {"$gt": now - REFRESH_REUSE_GRACE},
+                "expires_at": {"$gt": now},
+            }
+        )
+    if not token_doc:
         api_error(401, "INVALID_REFRESH", "Your session has expired. Please sign in again.")
     user = db.users.find_one({"_id": token_doc["user_id"]})
     if not user or user.get("status") != "active":
@@ -145,14 +161,16 @@ def revoke_refresh_token(raw: str | None) -> None:
         return
     now = utcnow()
     db.refresh_tokens.update_one(
-        {"token_hash": _hash_token(raw), "revoked": False}, {"$set": {"revoked": True, "revoked_at": now}}
+        {"token_hash": _hash_token(raw), "revoked": False},
+        {"$set": {"revoked": True, "revoked_at": now, "revoked_reason": "logout"}},
     )
 
 
 def revoke_all_sessions(user_id: ObjectId) -> None:
     now = utcnow()
     db.refresh_tokens.update_many(
-        {"user_id": user_id, "revoked": False}, {"$set": {"revoked": True, "revoked_at": now}}
+        {"user_id": user_id, "revoked": False},
+        {"$set": {"revoked": True, "revoked_at": now, "revoked_reason": "sessions_revoked"}},
     )
     db.users.update_one({"_id": user_id}, {"$inc": {"token_gen": 1}})
 
@@ -216,6 +234,16 @@ def get_current_user(request: Request) -> dict[str, Any]:
     if int(payload.get("gen", 0)) != int(user.get("token_gen", 0)):
         api_error(401, "INVALID_TOKEN", "Your session is no longer valid. Please sign in again.")
     return user
+
+
+def access_expires_in(request: Request) -> int | None:
+    token = _token_from_request(request)
+    if not token:
+        return None
+    payload = decode_access_token(token)
+    if not payload or "exp" not in payload:
+        return None
+    return max(0, int(payload["exp"] - utcnow().timestamp()))
 
 
 def optional_user(request: Request) -> dict[str, Any] | None:

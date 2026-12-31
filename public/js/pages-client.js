@@ -57,9 +57,17 @@ const CL_PAGES = {
 
 async function renderClient(route) {
   if (!ME) {
-    T("Please sign in to continue.", "e");
-    return go("login");
+    if (!ME_ERROR && !ME_CHECKED) await loadMe();
+    if (ME_ERROR) {
+      render(sessionErrorView(ME_ERROR));
+      return;
+    }
   }
+  if (!ME) {
+    T("Please sign in to continue.", "e");
+    return go(`login?next=${encodeURIComponent(route)}`);
+  }
+  setTitle("Dashboard");
   render(clientShell(route, loadingView("Loading your dashboard…")));
   const fn = CL_PAGES[route] || clientDashboard;
   try {
@@ -69,12 +77,20 @@ async function renderClient(route) {
     if (route === "client-payment-history") initPaymentForm();
   } catch (err) {
     if (parseHash().path !== route) return;
-    if (err.status === 401) {
+    if (err.sessionExpired || err.status === 401) {
       ME = null;
-      T("Your session expired. Please sign in again.", "e");
-      return go("login");
+      ME_CHECKED = true;
+      T(err.message || "Your session has expired. Please sign in again.", "e");
+      return go(`login?next=${encodeURIComponent(route)}`);
     }
-    render(clientShell(route, `${pageHead("Something went wrong", "")}<div class="ms e" role="alert">${esc(err.message || "Could not load this page.")}</div><button class="btn o" onclick="route()">Try again</button>`));
+    render(
+      clientShell(
+        route,
+        `${pageHead("Something went wrong", "")}<div class="ms e" role="alert">${esc(err.message || "Could not load this page.")}</div>
+        <p class="m">Your session is still active. This looks like a temporary server problem.</p>
+        <div class="ch"><button class="btn o" onclick="route()">Try again</button></div>`,
+      ),
+    );
   }
 }
 

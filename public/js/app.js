@@ -65,11 +65,17 @@ async function signOut() {
   } catch (e) {
     /* ignore */
   }
-  ME = null;
+  resetSessionState();
   clientDashCache = null;
   SITE = null;
   T("Signed out.");
   go("home");
+}
+
+function refreshIfStale() {
+  if (document.visibilityState !== "visible") return;
+  if (!tokenExpiresAt) return;
+  if (Date.now() > tokenExpiresAt - 120000) refreshSession();
 }
 
 async function init() {
@@ -85,6 +91,8 @@ async function init() {
       closeMenu();
     }
   });
+  document.addEventListener("visibilitychange", refreshIfStale);
+  window.addEventListener("focus", refreshIfStale);
 }
 
 if (document.readyState === "loading") {

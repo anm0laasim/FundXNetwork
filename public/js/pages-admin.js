@@ -84,10 +84,34 @@ const AD_PAGES = {
 
 let LAST_ADMIN_ROUTE = null;
 
+function sessionErrorView(err) {
+  const message = (err && err.message) || "We couldn't verify your session right now.";
+  return `<div class="aw"><div class="card au">
+    <h3 style="margin-bottom:6px">We couldn't open the Admin Panel</h3>
+    <p class="m" role="alert">${esc(message)}</p>
+    <p class="m">You have not been signed out. This is usually a temporary connection or server problem.</p>
+    <div class="ch"><button class="btn" onclick="retrySessionCheck()">Try again</button><button class="btn o" onclick="signOut()">Sign out</button></div>
+  </div></div>`;
+}
+
+async function retrySessionCheck() {
+  render(loadingView("Checking your session…"));
+  await loadMe();
+  await route();
+}
+
 async function renderAdmin(route) {
+  setTitle("Admin Panel");
   if (!ME) {
-    T("Admin sign in required.", "e");
-    return go("login");
+    if (!ME_ERROR && !ME_CHECKED) await loadMe();
+    if (ME_ERROR) {
+      render(sessionErrorView(ME_ERROR));
+      return;
+    }
+  }
+  if (!ME) {
+    T("Please sign in to open the Admin Panel.", "e");
+    return go(`login?next=${encodeURIComponent(route)}`);
   }
   if (!isAdmin()) {
     T("Administrator access is required.", "e");
@@ -110,15 +134,29 @@ async function renderAdmin(route) {
     render(adminShell(route, html));
   } catch (err) {
     if (parseHash().path !== route) return;
-    if (err.status === 401) {
+    if (err.sessionExpired || err.status === 401) {
       ME = null;
-      return go("login");
+      ME_CHECKED = true;
+      T(err.message || "Your session has expired. Please sign in again.", "e");
+      return go(`login?next=${encodeURIComponent(route)}`);
     }
     if (err.status === 403) {
-      T(err.message || "Administrator access is required.", "e");
-      return go("login");
+      await loadMe();
+      if (!isAdmin()) {
+        T(err.message || "Administrator access is required.", "e");
+        return go("client-dashboard");
+      }
+      T(err.message || "You don't have permission to do that.", "e");
+      if (route !== "admin-dashboard") return go("admin-dashboard");
     }
-    render(adminShell(route, `${pageHead("Something went wrong", "")}<div class="ms e" role="alert">${esc(err.message || "Could not load this page.")}</div><button class="btn o" onclick="route()">Try again</button>`));
+    render(
+      adminShell(
+        route,
+        `${pageHead("Something went wrong", "")}<div class="ms e" role="alert">${esc(err.message || "Could not load this page.")}</div>
+        <p class="m">Your session is still active. This looks like a temporary server problem.</p>
+        <div class="ch"><button class="btn o" onclick="route()">Try again</button></div>`,
+      ),
+    );
   }
 }
 
