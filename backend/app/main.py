@@ -11,7 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .config import settings
 from .db import bootstrap, close_client, get_client
 from .rate_limit import RateLimitMiddleware
-from .routers import admin, auth, client, public
+from .routers import account_security, admin, auth, client, public
 from .utils import utcnow
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -83,6 +83,7 @@ def create_app() -> FastAPI:
         return {"status": "ok", "database": "connected", "time": utcnow(), "environment": "production" if settings.frontend_url.startswith("https://") else "development"}
 
     app.include_router(auth.router, prefix="/api")
+    app.include_router(account_security.router, prefix="/api")
     app.include_router(public.router, prefix="/api")
     app.include_router(client.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")

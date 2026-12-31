@@ -21,6 +21,8 @@ const AUTH_ROUTES = {
   login: pageLogin,
   register: pageRegister,
   "forgot-password": pageForgot,
+  "admin-login": pageAdminLogin,
+  "admin-forgot-password": pageAdminForgot,
 };
 
 function parseHash() {
@@ -62,24 +64,28 @@ async function route() {
   }
 }
 
-async function signOut() {
+async function signOut(area = "client") {
+  const target = area === "admin" ? "admin" : "client";
   try {
-    await api("/api/auth/logout", { method: "POST" });
+    await api(`/api/auth/logout?area=${target}`, { method: "POST", area: target });
   } catch (e) {
     /* ignore */
   }
-  resetSessionState();
+  resetSessionState(target);
   AUTH_NOTICE = "";
   clientDashCache = null;
   SITE = null;
-  T("Signed out.");
-  go("home");
+  T(target === "admin" ? "Signed out of the Admin Panel." : "Signed out.");
+  go(target === "admin" ? "admin-login" : "home");
 }
 
 function refreshIfStale() {
   if (document.visibilityState !== "visible") return;
-  if (!tokenExpiresAt) return;
-  if (Date.now() > tokenExpiresAt - 120000) refreshSession();
+  ["client", "admin"].forEach((area) => {
+    const expires = tokenExpiresAt[area];
+    if (!expires) return;
+    if (Date.now() > expires - 120000) refreshSession(area);
+  });
 }
 
 async function init() {

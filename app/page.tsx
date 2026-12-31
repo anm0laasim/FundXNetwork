@@ -3,7 +3,7 @@ export default function HomePage() {
     <main className="h-dvh w-full overflow-hidden bg-background">
       <iframe
         title="FundX Network"
-        src="/fundx.html"
+        src="/fundx.html?v=4"
         className="h-full w-full border-0"
         referrerPolicy="strict-origin-when-cross-origin"
       />

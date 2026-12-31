@@ -11,7 +11,9 @@ from .config import settings
 
 # (pattern, max_requests, window_seconds)
 RULES: list[tuple[re.Pattern[str], int, int]] = [
-    (re.compile(r"^/api/auth/(login|register|forgot-password|resend-verification|reset-password|verify-email)$"), 60, 300),
+    (re.compile(r"^/api/auth/(login|2fa/verify)$"), 15, 300),
+    (re.compile(r"^/api/auth/2fa/"), 40, 300),
+    (re.compile(r"^/api/auth/(register|forgot-password|resend-verification|reset-password|verify-email)$"), 60, 300),
     (re.compile(r"^/api/auth/"), 120, 300),
     (re.compile(r"^/api/payments$"), 20, 600),
     (re.compile(r"^/api/contact$"), 5, 600),

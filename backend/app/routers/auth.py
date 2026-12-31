@@ -1,7 +1,6 @@
-import re
+from datetime import timedelta
 from typing import Any
 
-from bson import ObjectId
 from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
@@ -9,26 +8,36 @@ from ..config import settings
 from ..db import db
 from ..email_service import add_in_app, email_delivery_ok, send_email
 from ..security import (
+    CHALLENGE_MINUTES,
+    COOKIE_NAMES,
+    REALM_ADMIN,
+    REALM_CLIENT,
     access_expires_in,
     clear_session_cookies,
     consume_email_token,
+    create_2fa_challenge,
     create_email_token,
     get_current_user,
     hash_password,
     issue_session,
+    normalize_area,
     normalize_email,
+    optional_user,
+    record_login_activity,
     revoke_all_sessions,
     revoke_refresh_token,
     rotate_session,
     user_public,
     validate_password,
     verify_password,
-    REFRESH_COOKIE,
 )
 from ..services import frontend_link
 from ..utils import api_error, clean_str, utcnow
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+FAILED_LOGIN_LIMIT = 5
+FAILED_LOGIN_WINDOW = timedelta(minutes=15)
 
 
 class RegisterIn(BaseModel):
@@ -41,6 +50,7 @@ class RegisterIn(BaseModel):
 
 class EmailIn(BaseModel):
     email: EmailStr
+    area: str | None = Field(default=None, max_length=20)
 
 
 class TokenIn(BaseModel):
@@ -51,6 +61,7 @@ class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=200)
     remember_me: bool = False
+    area: str | None = Field(default=None, max_length=20)
 
 
 class ResetIn(BaseModel):
@@ -101,6 +112,7 @@ def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
         "password_hash": hash_password(payload.password),
         "discord_username": discord,
         "role": "user",
+        "realm": REALM_CLIENT,
         "is_verified": False,
         "verified_at": None,
         "status": "active",
@@ -177,7 +189,8 @@ def verify_email_get(token: str = "") -> dict[str, Any]:
 @router.post("/resend-verification")
 def resend_verification(payload: EmailIn, request: Request) -> dict[str, Any]:
     email = normalize_email(payload.email)
-    user = db.users.find_one({"email": email})
+    # Only client accounts are email-verified; admin accounts are created verified.
+    user = db.users.find_one({"email": email, "realm": REALM_CLIENT})
     if user and not user.get("is_verified") and user.get("status") == "active":
         result = _send_verification(user, request)
         if not email_delivery_ok(result):
@@ -186,38 +199,114 @@ def resend_verification(payload: EmailIn, request: Request) -> dict[str, Any]:
     return {"message": "If the account exists and is not verified, a new verification email has been sent."}
 
 
+def _register_failed_login(user: dict[str, Any], now) -> None:
+    window_start = user.get("first_failed_login_at")
+    attempts = int(user.get("failed_login_attempts", 0))
+    if not window_start or (now - window_start) > FAILED_LOGIN_WINDOW:
+        update: dict[str, Any] = {
+            "failed_login_attempts": 1,
+            "first_failed_login_at": now,
+            "locked_until": None,
+            "last_failed_login_at": now,
+            "updated_at": now,
+        }
+    else:
+        attempts += 1
+        update = {
+            "failed_login_attempts": attempts,
+            "last_failed_login_at": now,
+            "updated_at": now,
+        }
+        if attempts >= FAILED_LOGIN_LIMIT:
+            update["locked_until"] = now + FAILED_LOGIN_WINDOW
+    db.users.update_one({"_id": user["_id"]}, {"$set": update})
+
+
 @router.post("/login")
 def login(payload: LoginIn, request: Request, response: Response) -> dict[str, Any]:
     email = normalize_email(payload.email)
-    user = db.users.find_one({"email": email})
-    if not user or not verify_password(payload.password, user.get("password_hash", "")):
+    area = normalize_area(payload.area)
+    now = utcnow()
+    # Credentials are checked only against the account that belongs to the area
+    # the visitor signed in from. The same email may exist in both areas.
+    user = db.users.find_one({"email": email, "realm": area})
+    if not user:
         api_error(401, "INVALID_CREDENTIALS", "Incorrect email or password.")
+
+    locked_until = user.get("locked_until")
+    if locked_until and locked_until > now:
+        minutes = max(1, int((locked_until - now).total_seconds() // 60) + 1)
+        api_error(
+            429,
+            "ACCOUNT_LOCKED",
+            f"Too many failed sign-in attempts. Try again in {minutes} minute{'s' if minutes != 1 else ''}, or reset your password.",
+        )
+
+    if not verify_password(payload.password, user.get("password_hash", "")):
+        _register_failed_login(user, now)
+        record_login_activity(user, area, request, success=False, method="password", reason="invalid_password")
+        api_error(401, "INVALID_CREDENTIALS", "Incorrect email or password.")
+
     if user.get("status") != "active":
         api_error(403, "ACCOUNT_SUSPENDED", "This account has been suspended. Please contact support.")
     if not user.get("is_verified"):
         api_error(403, "EMAIL_NOT_VERIFIED", "Please verify your email address before signing in.")
-    session = issue_session(user, request, response, payload.remember_me)
-    user = db.users.find_one({"_id": user["_id"]})
-    return {"message": "Signed in successfully.", "user": user_public(user), **session}
+
+    if user.get("failed_login_attempts") or user.get("locked_until") or user.get("first_failed_login_at"):
+        db.users.update_one(
+            {"_id": user["_id"]},
+            {
+                "$set": {
+                    "failed_login_attempts": 0,
+                    "locked_until": None,
+                    "first_failed_login_at": None,
+                    "last_failed_login_at": None,
+                }
+            },
+        )
+        user = db.users.find_one({"_id": user["_id"]})
+
+    two_factor = user.get("two_factor") or {}
+    if two_factor.get("enabled") and two_factor.get("secret_enc"):
+        create_2fa_challenge(user, request, response, bool(payload.remember_me), area)
+        return {
+            "message": "Enter the 6-digit code from your authenticator app to finish signing in.",
+            "requires_2fa": True,
+            "area": area,
+            "realm": area,
+            "challenge_expires_in": CHALLENGE_MINUTES * 60,
+        }
+
+    session = issue_session(user, request, response, payload.remember_me, realm=area)
+    record_login_activity(user, area, request, success=True, method="password")
+    fresh = db.users.find_one({"_id": user["_id"]})
+    return {"message": "Signed in successfully.", "user": user_public(fresh), "area": area, **session}
 
 
 @router.post("/refresh")
-def refresh(request: Request, response: Response) -> dict[str, Any]:
-    session = rotate_session(request, response)
-    return {"message": "Session refreshed.", **session}
+def refresh(request: Request, response: Response, area: str | None = None) -> dict[str, Any]:
+    realm = normalize_area(area)
+    session = rotate_session(request, response, realm)
+    return {"message": "Session refreshed.", "area": realm, **session}
 
 
 @router.post("/logout")
-def logout(request: Request, response: Response) -> dict[str, Any]:
-    revoke_refresh_token(request.cookies.get(REFRESH_COOKIE))
-    clear_session_cookies(response, request)
+def logout(request: Request, response: Response, area: str | None = None) -> dict[str, Any]:
+    realm = normalize_area(area)
+    user = optional_user(request, realm)
+    if user:
+        record_login_activity(user, realm, request, event="logout", method="session")
+    _, refresh_cookie = COOKIE_NAMES[realm]
+    revoke_refresh_token(request.cookies.get(refresh_cookie))
+    clear_session_cookies(response, request, realm)
     return {"message": "Signed out successfully."}
 
 
 @router.post("/forgot-password")
 def forgot_password(payload: EmailIn, request: Request) -> dict[str, Any]:
     email = normalize_email(payload.email)
-    user = db.users.find_one({"email": email})
+    area = normalize_area(payload.area)
+    user = db.users.find_one({"email": email, "realm": area})
     if user and user.get("status") == "active":
         raw = create_email_token(user["_id"], "password_reset", 30)
         link = frontend_link(f"reset-password?token={raw}", request)
@@ -229,13 +318,13 @@ def forgot_password(payload: EmailIn, request: Request) -> dict[str, Any]:
             "We received a request to reset your FundX Network password. Use the button below to choose a new password.",
             cta_label="Reset my password",
             cta_url=link,
-            details=[("Account", email), ("Link expires", "In 30 minutes")],
+            details=[("Account", email), ("Area", "Admin Panel" if area == REALM_ADMIN else "Client Area"), ("Link expires", "In 30 minutes")],
             footnote="If you did not request a password reset, you can ignore this email. Your password will not change.",
             user_id=user["_id"],
         )
         if not email_delivery_ok(result):
             api_error(502, "EMAIL_DELIVERY_FAILED", _email_failure_message(email, "password reset"))
-    return {"message": "If an account exists for that email, a password reset link has been sent."}
+    return {"message": "If an account exists for that email in this area, a password reset link has been sent."}
 
 
 @router.post("/reset-password")
@@ -251,9 +340,19 @@ def reset_password(payload: ResetIn) -> dict[str, Any]:
         api_error(400, "INVALID_TOKEN", "This reset link is invalid or has expired. Request a new one.")
     now = utcnow()
     db.users.update_one(
-        {"_id": user["_id"]}, {"$set": {"password_hash": hash_password(payload.new_password), "updated_at": now}}
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "password_hash": hash_password(payload.new_password),
+                "updated_at": now,
+                "failed_login_attempts": 0,
+                "locked_until": None,
+                "first_failed_login_at": None,
+            }
+        },
     )
     revoke_all_sessions(user["_id"])
+    area = user.get("realm", REALM_CLIENT)
     add_in_app(user["_id"], "security", "Password changed", "Your password was reset. All previous sessions were signed out.", None)
     send_email(
         user["email"],
@@ -263,10 +362,14 @@ def reset_password(payload: ResetIn) -> dict[str, Any]:
         "Your FundX Network password was successfully reset and all previous sessions were signed out. If this wasn't you, contact support immediately.",
         user_id=user["_id"],
     )
-    return {"message": "Your password has been reset. You can now sign in with your new password."}
+    return {
+        "message": "Your password has been reset. You can now sign in with your new password.",
+        "area": area,
+    }
 
 
 @router.get("/me")
-def me(request: Request) -> dict[str, Any]:
-    user = get_current_user(request)
-    return {"user": user_public(user), "expires_in": access_expires_in(request)}
+def me(request: Request, area: str | None = None) -> dict[str, Any]:
+    realm = normalize_area(area)
+    user = get_current_user(request, realm)
+    return {"user": user_public(user), "expires_in": access_expires_in(request, realm), "realm": realm}

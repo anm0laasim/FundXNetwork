@@ -55,20 +55,29 @@ const bd = (s) => {
   return `<span class="b ${ok ? "ok" : bad ? "bd" : "wt"}">${esc(t)}</span>`;
 };
 
+// ME is the Client Area identity; ADMIN_ME is the Admin Panel identity. They are
+// separate accounts with separate cookies, so both can be signed in at once.
 let ME = null;
+let ADMIN_ME = null;
 let ME_ERROR = null;
+let ADMIN_ME_ERROR = null;
 let ME_CHECKED = false;
 let AUTH_NOTICE = "";
 let SITE = null;
 let SITE_AT = 0;
-let refreshing = null;
-let refreshTimer = null;
-let tokenExpiresAt = 0;
 
 const ADMIN_ROLES = ["admin", "owner"];
 const isAdminRole = (role) => ADMIN_ROLES.includes(role);
-const isAdmin = () => !!ME && isAdminRole(ME.role);
-const isOwner = () => !!ME && ME.role === "owner";
+const isAdmin = () => !!ADMIN_ME && isAdminRole(ADMIN_ME.role);
+const isOwner = () => !!ADMIN_ME && ADMIN_ME.role === "owner";
+const areaOf = (path, opts) => (opts && opts.area) || (path.startsWith("/api/admin/") ? "admin" : "client");
+const setIdentity = (area, user) => {
+  if (area === "admin") ADMIN_ME = user;
+  else ME = user;
+};
+const refreshing = { client: null, admin: null };
+const refreshTimers = { client: null, admin: null };
+const tokenExpiresAt = { client: 0, admin: 0 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const RETRY_STATUS = [500, 502, 503, 504];
@@ -82,49 +91,52 @@ async function readJsonSafe(res) {
   }
 }
 
-function scheduleRefresh(seconds) {
-  clearTimeout(refreshTimer);
-  refreshTimer = null;
+function scheduleRefresh(area, seconds) {
+  clearTimeout(refreshTimers[area]);
+  refreshTimers[area] = null;
   if (!seconds || seconds <= 0) return;
-  tokenExpiresAt = Date.now() + seconds * 1000;
+  tokenExpiresAt[area] = Date.now() + seconds * 1000;
   const run = async () => {
-    const r = await refreshSession();
+    const r = await refreshSession(area);
     if (!r.ok && !r.terminal) {
-      scheduleRefresh(75);
+      scheduleRefresh(area, 75);
     } else if (!r.ok) {
-      tokenExpiresAt = 0;
+      tokenExpiresAt[area] = 0;
     }
   };
-  refreshTimer = setTimeout(run, Math.max(5000, Math.floor(seconds * 1000 * 0.8)));
+  refreshTimers[area] = setTimeout(run, Math.max(5000, Math.floor(seconds * 1000 * 0.8)));
 }
 
-function applySessionMeta(data) {
-  if (data && typeof data.expires_in === "number" && data.expires_in > 0) scheduleRefresh(data.expires_in);
+function applySessionMeta(data, area) {
+  const resolved = area || (data && (data.realm || data.area)) || "client";
+  if (data && typeof data.expires_in === "number" && data.expires_in > 0) scheduleRefresh(resolved, data.expires_in);
 }
 
-function resetSessionState() {
-  ME = null;
-  ME_ERROR = null;
+function resetSessionState(area = "client") {
+  setIdentity(area, null);
+  if (area === "admin") ADMIN_ME_ERROR = null;
+  else ME_ERROR = null;
   ME_CHECKED = true;
-  clearTimeout(refreshTimer);
-  refreshTimer = null;
-  tokenExpiresAt = 0;
+  clearTimeout(refreshTimers[area]);
+  refreshTimers[area] = null;
+  tokenExpiresAt[area] = 0;
 }
 
-async function performRefresh() {
+async function performRefresh(area) {
   // Another tab may have refreshed while this one waited for the lock; reuse that session.
   let check;
   try {
-    check = await fetch("/api/auth/me", { credentials: "same-origin" });
+    check = await fetch(`/api/auth/me?area=${area}`, { credentials: "same-origin" });
   } catch (e) {
     return { ok: false, terminal: false, message: "We couldn't reach the server to verify your session. Check your connection and try again." };
   }
   if (check.ok) {
     const d = await readJsonSafe(check);
     if (d && d.user) {
-      ME = d.user;
-      ME_ERROR = null;
-      applySessionMeta(d);
+      setIdentity(area, d.user);
+      if (area === "admin") ADMIN_ME_ERROR = null;
+      else ME_ERROR = null;
+      applySessionMeta(d, area);
     }
     return { ok: true };
   }
@@ -134,13 +146,13 @@ async function performRefresh() {
 
   let res;
   try {
-    res = await fetch("/api/auth/refresh", { method: "POST", credentials: "same-origin" });
+    res = await fetch(`/api/auth/refresh?area=${area}`, { method: "POST", credentials: "same-origin" });
   } catch (e) {
     return { ok: false, terminal: false, message: "We couldn't reach the server to refresh your session. Check your connection and try again." };
   }
   const data = await readJsonSafe(res);
   if (res.ok) {
-    applySessionMeta(data);
+    applySessionMeta(data, area);
     return { ok: true };
   }
   const detail = data && data.detail;
@@ -155,20 +167,20 @@ async function performRefresh() {
   return { ok: false, terminal: false, message: message || "Your session couldn't be refreshed right now. Please try again." };
 }
 
-function refreshSession() {
-  if (!refreshing) {
+function refreshSession(area = "client") {
+  if (!refreshing[area]) {
     const run = async () => {
       try {
-        return await performRefresh();
+        return await performRefresh(area);
       } finally {
-        refreshing = null;
+        refreshing[area] = null;
       }
     };
-    refreshing = navigator.locks && navigator.locks.request
-      ? navigator.locks.request("fx-auth-refresh", run)
+    refreshing[area] = navigator.locks && navigator.locks.request
+      ? navigator.locks.request(`fx-auth-refresh-${area}`, run)
       : run();
   }
-  return refreshing;
+  return refreshing[area];
 }
 
 async function api(path, opts = {}) {
@@ -180,8 +192,13 @@ async function api(path, opts = {}) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(opts.body);
   }
+  const area = areaOf(path, opts);
   const authEndpoint = path.startsWith("/api/auth/");
-  const skipRefresh = path.startsWith("/api/auth/login") || path.startsWith("/api/auth/refresh");
+  const skipRefresh =
+    path.startsWith("/api/auth/login") ||
+    path.startsWith("/api/auth/refresh") ||
+    path.startsWith("/api/auth/logout") ||
+    path.startsWith("/api/auth/2fa/verify");
   const delays = method === "GET" && !skipRefresh ? RETRY_DELAYS : [];
 
   let res = null;
@@ -208,9 +225,9 @@ async function api(path, opts = {}) {
   }
 
   if (res.status === 401 && !opts._retried && !skipRefresh) {
-    const hadSession = !!ME;
-    const r = await refreshSession();
-    if (r.ok) return api(path, { ...opts, _retried: true });
+    const hadSession = area === "admin" ? !!ADMIN_ME : !!ME;
+    const r = await refreshSession(area);
+    if (r.ok) return api(path, { ...opts, _retried: true, area });
     if (!r.terminal) {
       const err = new Error(r.message || "We couldn't verify your session right now. Please try again.");
       err.code = "AUTH_CHECK_FAILED";
@@ -218,7 +235,7 @@ async function api(path, opts = {}) {
       err.transient = true;
       throw err;
     }
-    if (!authEndpoint) ME = null;
+    if (!authEndpoint) setIdentity(area, null);
     const err = new Error(r.message || "Your session has expired. Please sign in again.");
     err.code = r.code || "SESSION_EXPIRED";
     err.status = 401;
@@ -241,7 +258,7 @@ async function api(path, opts = {}) {
     err.status = res.status;
     if (RETRY_STATUS.includes(res.status)) err.transient = true;
     if (res.status === 401 && !authEndpoint) {
-      ME = null;
+      setIdentity(area, null);
       err.sessionExpired = true;
     }
     throw err;
@@ -249,23 +266,27 @@ async function api(path, opts = {}) {
   return data;
 }
 
+async function fetchIdentity(area) {
+  try {
+    const d = await api(`/api/auth/me?area=${area}`, { area });
+    applySessionMeta(d, area);
+    return { user: d.user || null, error: null };
+  } catch (err) {
+    if (err && (err.sessionExpired || err.status === 401)) return { user: null, error: null };
+    return { user: null, error: err || new Error("We couldn't verify your session right now.") };
+  }
+}
+
 async function loadMe() {
   ME_ERROR = null;
-  try {
-    const d = await api("/api/auth/me");
-    ME = d.user;
-    ME_CHECKED = true;
-    applySessionMeta(d);
-    return ME;
-  } catch (err) {
-    if (err && (err.sessionExpired || err.status === 401)) {
-      ME = null;
-      ME_CHECKED = true;
-      return null;
-    }
-    ME_ERROR = err || new Error("We couldn't verify your session right now.");
-    return ME;
-  }
+  ADMIN_ME_ERROR = null;
+  const [client, admin] = await Promise.all([fetchIdentity("client"), fetchIdentity("admin")]);
+  ME = client.user;
+  ADMIN_ME = admin.user;
+  ME_ERROR = client.error;
+  ADMIN_ME_ERROR = admin.error;
+  ME_CHECKED = true;
+  return ME;
 }
 
 async function loadSite(force = false) {

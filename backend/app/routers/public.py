@@ -6,7 +6,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from ..db import db
 from ..email_service import notify_admins, send_email
-from ..security import get_current_user, is_admin, optional_user, user_public
+from ..security import REALM_ADMIN, REALM_CLIENT, get_current_user, is_admin, optional_user, try_get_current_user, user_public
 from ..serializers import (
     cycle_public,
     giveaway_public,
@@ -260,7 +260,11 @@ def contact(payload: ContactIn) -> dict[str, Any]:
 
 @router.get("/files/proofs/{payment_id}")
 def get_proof(payment_id: str, request: Request) -> Response:
-    user = get_current_user(request)
+    admin = try_get_current_user(request, REALM_ADMIN)
+    if admin and is_admin(admin):
+        user = admin
+    else:
+        user = get_current_user(request, REALM_CLIENT)
     payment = db.payments.find_one({"_id": parse_oid(payment_id, "payment_id")})
     if not payment or not payment.get("proof"):
         api_error(404, "PROOF_NOT_FOUND", "Payment proof not found.")

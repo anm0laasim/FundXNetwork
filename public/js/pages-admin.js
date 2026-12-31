@@ -50,7 +50,7 @@ function adminShell(active, content) {
       ${links}
       <div style="margin-top:14px;border-top:1px solid var(--ln);padding-top:10px">
         <a href="#home">Back to website</a>
-        <button class="link" style="padding:8px 10px;font-size:14px" onclick="signOut()">Sign out</button>
+        <button class="link" style="padding:8px 10px;font-size:14px" onclick="signOut('admin')">Sign out of Admin</button>
       </div>
     </aside>
     <main class="mn">${content}</main>
@@ -84,13 +84,13 @@ const AD_PAGES = {
 
 let LAST_ADMIN_ROUTE = null;
 
-function sessionErrorView(err) {
+function sessionErrorView(err, title = "We couldn't open the Admin Panel", area = "admin") {
   const message = (err && err.message) || "We couldn't verify your session right now.";
   return `<div class="aw"><div class="card au">
-    <h3 style="margin-bottom:6px">We couldn't open the Admin Panel</h3>
+    <h3 style="margin-bottom:6px">${esc(title)}</h3>
     <p class="m" role="alert">${esc(message)}</p>
     <p class="m">You have not been signed out. This is usually a temporary connection or server problem.</p>
-    <div class="ch"><button class="btn" onclick="retrySessionCheck()">Try again</button><button class="btn o" onclick="signOut()">Sign out</button></div>
+    <div class="ch"><button class="btn" onclick="retrySessionCheck()">Try again</button><button class="btn o" onclick="signOut('${area}')">Sign out</button></div>
   </div></div>`;
 }
 
@@ -102,21 +102,21 @@ async function retrySessionCheck() {
 
 async function renderAdmin(route) {
   setTitle("Admin Panel");
-  if (!ME) {
-    if (!ME_ERROR && !ME_CHECKED) await loadMe();
-    if (ME_ERROR) {
-      render(sessionErrorView(ME_ERROR));
+  if (!ADMIN_ME) {
+    if (!ADMIN_ME_ERROR && !ME_CHECKED) await loadMe();
+    if (ADMIN_ME_ERROR) {
+      render(sessionErrorView(ADMIN_ME_ERROR, "We couldn't open the Admin Panel", "admin"));
       return;
     }
   }
-  if (!ME) {
+  if (!ADMIN_ME) {
     AUTH_NOTICE = AUTH_NOTICE || "Please sign in to open the Admin Panel.";
     T(AUTH_NOTICE, "e");
-    return go(`login?next=${encodeURIComponent(route)}`);
+    return go(`admin-login?next=${encodeURIComponent(route)}`);
   }
   if (!isAdmin()) {
     T("Administrator access is required.", "e");
-    return go("client-dashboard");
+    return go(`admin-login?next=${encodeURIComponent(route)}`);
   }
   if (ADMIN_ONLY_PAGES.includes(route) && !isOwner()) {
     T("Only the FundX Network owner can manage administrator accounts.", "e");
@@ -136,17 +136,17 @@ async function renderAdmin(route) {
   } catch (err) {
     if (parseHash().path !== route) return;
     if (err.sessionExpired || err.status === 401) {
-      ME = null;
+      ADMIN_ME = null;
       ME_CHECKED = true;
       AUTH_NOTICE = err.message || "Your session has expired. Please sign in again.";
       T(AUTH_NOTICE, "e");
-      return go(`login?next=${encodeURIComponent(route)}`);
+      return go(`admin-login?next=${encodeURIComponent(route)}`);
     }
     if (err.status === 403) {
       await loadMe();
       if (!isAdmin()) {
         T(err.message || "Administrator access is required.", "e");
-        return go("client-dashboard");
+        return go(`admin-login?next=${encodeURIComponent(route)}`);
       }
       T(err.message || "You don't have permission to do that.", "e");
       if (route !== "admin-dashboard") return go("admin-dashboard");
@@ -1512,7 +1512,7 @@ async function settingsForm(group) {
     .join("");
   const adminInfo =
     group === "settings"
-      ? `<div class="card"><h3 style="margin-top:0">Admin account</h3><dl class="kv"><dt>Name</dt><dd>${esc(ME.full_name)}</dd><dt>Email</dt><dd>${esc(ME.email)}</dd><dt>Role</dt><dd>${bd("Admin")}</dd></dl><p class="m">Admin accounts are bootstrapped from the ADMIN_EMAIL and ADMIN_PASSWORD environment variables on the backend.</p></div>`
+      ? `<div class="card"><h3 style="margin-top:0">Admin account</h3><dl class="kv"><dt>Name</dt><dd>${esc(ADMIN_ME.full_name)}</dd><dt>Email</dt><dd>${esc(ADMIN_ME.email)}</dd><dt>Role</dt><dd>${bd(cap(ADMIN_ME.role))}</dd></dl><p class="m">Admin accounts are bootstrapped from the ADMIN_EMAIL and ADMIN_PASSWORD environment variables on the backend.</p></div>`
       : "";
   return `
     ${pageHead(conf.title, conf.sub)}

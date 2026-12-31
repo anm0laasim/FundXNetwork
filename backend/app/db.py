@@ -49,18 +49,43 @@ def clear_database() -> None:
 db = _DB()
 
 
+def _migrate_realms() -> None:
+    """Give every existing account an identity realm before the unique index changes."""
+    db.users.update_many(
+        {"realm": {"$exists": False}, "role": {"$in": ["admin", "owner"]}},
+        {"$set": {"realm": "admin"}},
+    )
+    db.users.update_many({"realm": {"$exists": False}}, {"$set": {"realm": "client"}})
+
+
 def ensure_indexes() -> None:
-    db.users.create_index("email", unique=True)
-    db.users.create_index([("role", ASCENDING), ("status", ASCENDING)])
+    _migrate_realms()
+    # Emails are unique per area, not globally: the owner can use the same email
+    # for an Admin Panel account and a separate Client Area account.
+    indexes = db.users.index_information()
+    for name, spec in indexes.items():
+        keys = list(spec.get("key", []))
+        if spec.get("unique") and keys == [("email", 1)]:
+            db.users.drop_index(name)
+    db.users.create_index([("email", ASCENDING), ("realm", ASCENDING)], unique=True, name="uniq_email_realm")
+    db.users.create_index([("realm", ASCENDING), ("role", ASCENDING), ("status", ASCENDING)])
 
     db.refresh_tokens.create_index("token_hash", unique=True)
     db.refresh_tokens.create_index("jti", unique=True)
     db.refresh_tokens.create_index("user_id")
+    db.refresh_tokens.create_index([("user_id", ASCENDING), ("session_id", ASCENDING)])
     db.refresh_tokens.create_index("expires_at", expireAfterSeconds=0)
 
     db.email_tokens.create_index("token_hash", unique=True)
     db.email_tokens.create_index("user_id")
     db.email_tokens.create_index("expires_at", expireAfterSeconds=0)
+
+    db.two_factor_challenges.create_index("token_hash", unique=True)
+    db.two_factor_challenges.create_index("user_id")
+    db.two_factor_challenges.create_index("expires_at", expireAfterSeconds=0)
+
+    db.login_history.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
+    db.login_history.create_index("created_at", expireAfterSeconds=90 * 24 * 3600)
 
     db.packages.create_index("slug", unique=True)
 
@@ -196,7 +221,7 @@ def _seed_admin() -> None:
     from .security import hash_password  # local import avoids a circular import
 
     email = settings.admin_email.lower()
-    existing = db.users.find_one({"email": email})
+    existing = db.users.find_one({"email": email, "realm": "admin"})
     if existing:
         if existing.get("role") not in ("admin", "owner"):
             db.users.update_one({"_id": existing["_id"]}, {"$set": {"role": "admin", "updated_at": utcnow()}})
@@ -215,6 +240,7 @@ def _seed_admin() -> None:
             "password_hash": hash_password(settings.admin_password),
             "discord_username": "",
             "role": "admin",
+            "realm": "admin",
             "is_verified": True,
             "verified_at": now,
             "status": "active",
@@ -315,7 +341,7 @@ def _seed_giveaways() -> None:
     )
 
 
-BOOTSTRAP_VERSION = "2"
+BOOTSTRAP_VERSION = "3"
 
 
 def bootstrap() -> None:

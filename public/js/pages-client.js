@@ -30,7 +30,7 @@ function clientShell(active, content) {
       ${links}
       <div style="margin-top:14px;border-top:1px solid var(--ln);padding-top:10px">
         <a href="#home">Back to website</a>
-        <button class="link" style="padding:8px 10px;font-size:14px" onclick="signOut()">Sign out</button>
+        <button class="link" style="padding:8px 10px;font-size:14px" onclick="signOut('client')">Sign out</button>
       </div>
     </aside>
     <main class="mn">${content}</main>
@@ -59,12 +59,12 @@ async function renderClient(route) {
   if (!ME) {
     if (!ME_ERROR && !ME_CHECKED) await loadMe();
     if (ME_ERROR) {
-      render(sessionErrorView(ME_ERROR));
+      render(sessionErrorView(ME_ERROR, "We couldn't open your Client dashboard", "client"));
       return;
     }
   }
   if (!ME) {
-    T("Please sign in to continue.", "e");
+    T("Please sign in to the Client Area to continue.", "e");
     return go(`login?next=${encodeURIComponent(route)}`);
   }
   setTitle("Dashboard");
@@ -75,6 +75,10 @@ async function renderClient(route) {
     if (parseHash().path !== route) return;
     render(clientShell(route, html));
     if (route === "client-payment-history") initPaymentForm();
+    if (route === "client-settings" && AUTO_START_2FA) {
+      AUTO_START_2FA = false;
+      startTwoFactorSetup();
+    }
   } catch (err) {
     if (parseHash().path !== route) return;
     if (err.sessionExpired || err.status === 401) {
@@ -125,8 +129,23 @@ async function clientDashboard() {
     : "";
 
   const recentNotes = (d.notifications || []).slice(0, 5);
+  const tfaBanner = ME && ME.two_factor_prompt
+    ? `<div class="card sec-banner" role="region" aria-label="Two-factor authentication invitation">
+        <div class="sp">
+          <div>
+            <h3 style="margin:0 0 4px">Protect your account with two-factor authentication</h3>
+            <p class="m" style="margin:0">Add a 6-digit code from an authenticator app when you sign in. Optional, and you can turn it on or off at any time.</p>
+          </div>
+          <div class="ch" style="margin:0">
+            <button class="btn s" type="button" onclick="startTwoFactorSetup()">Set up 2FA</button>
+            <button class="btn o s" type="button" onclick="dismissTwoFactorPrompt(this)">Not now</button>
+          </div>
+        </div>
+      </div>`
+    : "";
   return `
     ${pageHead(`Welcome back, ${esc((p.full_name || "").split(" ")[0] || "Member")}`, `Member since ${dt(p.created_at)} &middot; ${bd(p.is_verified ? "Verified" : "Unverified")} &middot; ${bd(p.status)}`, `<div class="row"><a class="btn o" href="#client-packages">Explore Packages</a>${unread ? `<a class="btn" href="#client-notifications">${unread} unread</a>` : ""}</div>`)}
+    ${tfaBanner}
     <div class="g3">
       <div class="card stat"><b>${esc(a.active_package || "—")}</b><small>Active package</small></div>
       <div class="card stat"><b style="font-size:20px">${esc(a.participation_status)}</b><small>Participation status</small></div>
@@ -736,11 +755,34 @@ async function submitProfile(ev) {
 
 /* ------------------------------------------------------------------ settings */
 
+let AUTO_START_2FA = false;
+let _lastRecoveryCodes = [];
+
 async function clientSettings() {
-  const d = await dash(true);
+  const [d, tfaStatus, sessions, activity] = await Promise.all([
+    dash(true),
+    api("/api/auth/2fa/status", { area: "client" }).catch(() => ({ enabled: false, recovery_codes_remaining: 0 })),
+    api("/api/auth/sessions", { area: "client" }).catch(() => ({ items: [] })),
+    api("/api/auth/login-activity", { area: "client" }).catch(() => ({ items: [] })),
+  ]);
   const p = d.profile;
+  const tfaEnabled = !!tfaStatus.enabled;
+  const remaining = tfaStatus.recovery_codes_remaining || 0;
+  const sessionRows = (sessions.items || []).map((s) => [
+    `<div><b>${esc(s.device)}</b>${s.current ? ` ${bd("This device")}` : ""}<div class="m" style="font-size:12px">${esc(s.ip || "Unknown IP")}</div></div>`,
+    `${dt(s.created_at)}<div class="m" style="font-size:12px">Last active ${relative(s.last_active_at)}</div>`,
+    dt(s.expires_at),
+    `<button class="btn o s" type="button" onclick="revokeSession('${esc(s.id)}', ${s.current ? "true" : "false"}, this)">${s.current ? "Sign out" : "Revoke"}</button>`,
+  ]);
+  const activityRows = (activity.items || []).slice(0, 12).map((a) => [
+    bd(a.success === false ? "Failed" : a.event === "logout" ? "Signed out" : "Success"),
+    esc(cap(a.method || "password")),
+    esc(a.device),
+    esc(a.ip || "—"),
+    dtt(a.created_at),
+  ]);
   return `
-    ${pageHead("Settings", "Password and account security.")}
+    ${pageHead("Settings", "Password, two-factor authentication, devices and account security.")}
     <div class="grid2">
       <form class="card" id="pwForm" onsubmit="submitChangePassword(event)" novalidate>
         <h3 style="margin-top:0">Change password</h3>
@@ -761,12 +803,247 @@ async function clientSettings() {
           <dt>Email</dt><dd>${esc(p.email)}</dd>
           <dt>Verification</dt><dd>${bd(p.is_verified ? "Verified" : "Unverified")}</dd>
           <dt>Account status</dt><dd>${bd(p.status)}</dd>
+          <dt>Two-factor auth</dt><dd>${bd(tfaEnabled ? "Enabled" : "Disabled")}</dd>
           <dt>Last login</dt><dd>${dtt(p.last_login_at)}</dd>
         </dl>
         <p class="m">Changing your password signs out all other sessions on every device.</p>
-        <div class="ch"><button class="btn o" onclick="signOut()">Sign out</button><a class="btn o" href="#client-support">Contact support</a></div>
+        <div class="ch"><button class="btn o" type="button" onclick="signOut('client')">Sign out</button><a class="btn o" href="#client-support">Contact support</a></div>
+      </div>
+    </div>
+    <div class="card" id="tfaCard" style="margin-top:16px">
+      <div class="sp">
+        <div>
+          <h3 style="margin:0 0 4px">Two-factor authentication (2FA)</h3>
+          <p class="m" style="margin:0">${tfaEnabled ? "Signing in requires a 6-digit code from your authenticator app or one of your recovery codes." : "Add a 6-digit code from Google Authenticator, Microsoft Authenticator or another compatible app when you sign in."}</p>
+        </div>
+        ${bd(tfaEnabled ? "Enabled" : "Disabled")}
+      </div>
+      <dl class="kv" style="margin-top:10px">
+        <dt>Status</dt><dd>${tfaEnabled ? `Enabled${tfaStatus.enabled_at ? ` since ${dt(tfaStatus.enabled_at)}` : ""}` : "Not enabled"}</dd>
+        <dt>Recovery codes</dt><dd>${tfaEnabled ? `${remaining} unused code${remaining === 1 ? "" : "s"} remaining` : "Generated when you enable 2FA"}</dd>
+      </dl>
+      <div class="ch">
+        ${
+          tfaEnabled
+            ? `<button class="btn o" type="button" onclick="openRecoveryRegenerate()">Regenerate recovery codes</button><button class="btn o" type="button" onclick="openDisableTwoFactor()">Disable two-factor authentication</button>`
+            : `<button class="btn" type="button" id="enable2faBtn" onclick="startTwoFactorSetup()">Enable two-factor authentication</button>`
+        }
+      </div>
+    </div>
+    <div class="grid2" style="margin-top:16px">
+      <div class="card">
+        <div class="sp"><h3 style="margin:0">Devices &amp; sessions</h3><button class="btn o s" type="button" onclick="signOutEverywhere(this)">Sign out of all devices</button></div>
+        <p class="m">Browsers currently signed in to your Client Area account.</p>
+        ${Tb(["Device", "Signed in", "Expires", "Action"], sessionRows, "No active sessions found.")}
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Login activity</h3>
+        <p class="m">Recent sign-in attempts and session events for this account.</p>
+        ${Tb(["Result", "Method", "Device", "IP", "When"], activityRows, "No login activity recorded yet.")}
       </div>
     </div>`;
+}
+
+function startTwoFactorSetup() {
+  if (parseHash().path !== "client-settings") {
+    AUTO_START_2FA = true;
+    return go("client-settings");
+  }
+  busy($("#enable2faBtn"), async () => {
+    try {
+      const s = await api("/api/auth/2fa/setup", { method: "POST", area: "client", body: { area: "client" } });
+      M(`<h3 style="margin-top:0">Set up two-factor authentication</h3>
+        <p class="m">1. Scan this QR code with Google Authenticator, Microsoft Authenticator, Authy or another compatible authenticator app.</p>
+        <div class="qr-wrap"><img class="qr" src="${esc(s.qr)}" alt="QR code to add FundX Network to your authenticator app" width="220" height="220"></div>
+        <p class="m">2. Can&apos;t scan it? Enter this setup key manually:</p>
+        <div class="sp"><code class="ad" id="tfaManualKey">${esc(s.secret)}</code><button class="btn o s" type="button" onclick="copyText(document.getElementById('tfaManualKey').textContent)">Copy key</button></div>
+        <form id="tfaEnableForm" onsubmit="submitEnableTwoFactor(event)" novalidate style="margin-top:12px">
+          <label for="tfaEnableCode">3. Enter the 6-digit code from the app</label>
+          <input id="tfaEnableCode" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="123456" required>
+          <em data-f="code"></em>
+          <button class="btn" type="submit" style="width:100%;margin-top:8px">Verify and enable 2FA</button>
+          <div class="ms" role="alert"></div>
+        </form>`);
+    } catch (err) {
+      T(err.message, "e");
+      if (err.code === "TWO_FACTOR_ALREADY_ENABLED") route();
+    }
+  });
+}
+
+async function submitEnableTwoFactor(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  clearErrors(form);
+  const btn = ev.submitter || form.querySelector("button[type=submit]");
+  const code = form.code.value.trim();
+  if (!code) {
+    form.querySelector('em[data-f="code"]').textContent = "Enter the 6-digit code from your app";
+    return;
+  }
+  await busy(btn, async () => {
+    try {
+      const res = await api("/api/auth/2fa/enable", { method: "POST", area: "client", body: { code, area: "client" } });
+      if (ME) {
+        ME.two_factor_enabled = true;
+        ME.two_factor_prompt = false;
+        ME.recovery_codes_remaining = res.recovery_codes_remaining;
+      }
+      showRecoveryCodes(
+        res.recovery_codes,
+        "Two-factor authentication is enabled",
+        "Save these backup recovery codes somewhere safe. Each code can be used once to sign in if you lose access to your authenticator app.",
+      );
+    } catch (err) {
+      applyFieldErrors(form, err);
+    }
+  });
+}
+
+function showRecoveryCodes(codes, title, intro) {
+  _lastRecoveryCodes = Array.isArray(codes) ? codes : [];
+  M(`<h3 style="margin-top:0">${esc(title)}</h3>
+    <p class="m">${esc(intro)}</p>
+    <div class="rcodes" role="list" aria-label="Recovery codes">${_lastRecoveryCodes.map((c) => `<code role="listitem">${esc(c)}</code>`).join("")}</div>
+    <div class="ch">
+      <button class="btn o s" type="button" onclick="copyText(_lastRecoveryCodes.join('\\n'))">Copy codes</button>
+      <button class="btn o s" type="button" onclick="downloadRecoveryCodes()">Download .txt</button>
+    </div>
+    <button class="btn" type="button" style="width:100%;margin-top:8px" onclick="_lastRecoveryCodes=[];X();route()">I have saved my recovery codes</button>`);
+}
+
+function downloadRecoveryCodes() {
+  const body = `FundX Network two-factor recovery codes\\nGenerated for ${(ME && ME.email) || "your account"}\\nEach code can be used once.\\n\\n${_lastRecoveryCodes.join("\\n")}\\n`;
+  const blob = new Blob([body], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "fundx-recovery-codes.txt";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function openDisableTwoFactor() {
+  M(`<h3 style="margin-top:0">Disable two-factor authentication</h3>
+    <p class="m">Confirm your password and a current authenticator code (or a recovery code) to turn off 2FA.</p>
+    <form id="tfaDisableForm" onsubmit="submitDisableTwoFactor(event)" novalidate>
+      <label for="disPw">Current password</label>
+      <div class="pw"><input id="disPw" name="password" type="password" autocomplete="current-password" required><button type="button" class="eye" onclick="togglePw('disPw',this)">Show</button></div>
+      <em data-f="password"></em>
+      <label for="disCode">Authenticator or recovery code</label>
+      <input id="disCode" name="code" inputmode="text" autocomplete="one-time-code" required>
+      <em data-f="code"></em>
+      <button class="btn" type="submit" style="width:100%;margin-top:8px">Disable 2FA</button>
+      <div class="ms" role="alert"></div>
+    </form>`);
+}
+
+async function submitDisableTwoFactor(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  clearErrors(form);
+  const btn = ev.submitter || form.querySelector("button[type=submit]");
+  await busy(btn, async () => {
+    try {
+      const res = await api("/api/auth/2fa/disable", {
+        method: "POST",
+        area: "client",
+        body: { password: form.password.value, code: form.code.value.trim(), area: "client" },
+      });
+      if (ME) {
+        ME.two_factor_enabled = false;
+        ME.two_factor_prompt = false;
+        ME.recovery_codes_remaining = 0;
+      }
+      X();
+      T(res.message || "Two-factor authentication disabled.");
+      route();
+    } catch (err) {
+      applyFieldErrors(form, err);
+    }
+  });
+}
+
+function openRecoveryRegenerate() {
+  M(`<h3 style="margin-top:0">Regenerate recovery codes</h3>
+    <p class="m">Confirm your password and a current authenticator code. Your previous recovery codes will stop working immediately.</p>
+    <form id="tfaRegenForm" onsubmit="submitRegenerateRecovery(event)" novalidate>
+      <label for="regPw">Current password</label>
+      <div class="pw"><input id="regPw" name="password" type="password" autocomplete="current-password" required><button type="button" class="eye" onclick="togglePw('regPw',this)">Show</button></div>
+      <em data-f="password"></em>
+      <label for="regCode">Authenticator code</label>
+      <input id="regCode" name="code" inputmode="numeric" autocomplete="one-time-code" required>
+      <em data-f="code"></em>
+      <button class="btn" type="submit" style="width:100%;margin-top:8px">Generate new recovery codes</button>
+      <div class="ms" role="alert"></div>
+    </form>`);
+}
+
+async function submitRegenerateRecovery(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  clearErrors(form);
+  const btn = ev.submitter || form.querySelector("button[type=submit]");
+  await busy(btn, async () => {
+    try {
+      const res = await api("/api/auth/2fa/recovery-codes/regenerate", {
+        method: "POST",
+        area: "client",
+        body: { password: form.password.value, code: form.code.value.trim(), area: "client" },
+      });
+      if (ME) ME.recovery_codes_remaining = res.recovery_codes_remaining;
+      showRecoveryCodes(res.recovery_codes, "New recovery codes", "Your previous recovery codes no longer work. Save these new codes somewhere safe.");
+    } catch (err) {
+      applyFieldErrors(form, err);
+    }
+  });
+}
+
+async function revokeSession(id, isCurrent, btn) {
+  const question = isCurrent ? "Sign out of this device now?" : "Sign out that device?";
+  if (!window.confirm(question)) return;
+  await busy(btn, async () => {
+    try {
+      const res = await api(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE", area: "client" });
+      T(res.message || "Session signed out.");
+      if (isCurrent || res.current) {
+        resetSessionState("client");
+        return go("login");
+      }
+      route();
+    } catch (err) {
+      T(err.message, "e");
+    }
+  });
+}
+
+async function signOutEverywhere(btn) {
+  if (!window.confirm("Sign out of all devices, including this one?")) return;
+  await busy(btn, async () => {
+    try {
+      await api("/api/auth/logout-all?area=client", { method: "POST", area: "client" });
+      resetSessionState("client");
+      clientDashCache = null;
+      T("Signed out of all devices.");
+      go("login");
+    } catch (err) {
+      T(err.message, "e");
+    }
+  });
+}
+
+async function dismissTwoFactorPrompt(btn) {
+  await busy(btn, async () => {
+    try {
+      await api("/api/auth/2fa/prompt-dismiss", { method: "POST", area: "client", body: { area: "client" } });
+      if (ME) ME.two_factor_prompt = false;
+      route();
+    } catch (err) {
+      T(err.message, "e");
+    }
+  });
 }
 
 async function submitChangePassword(ev) {

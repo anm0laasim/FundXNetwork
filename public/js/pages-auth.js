@@ -26,25 +26,27 @@ function pwStrengthField(id, name, label, autocomplete) {
 }
 
 async function pageLogin() {
-  setTitle("Login");
+  setTitle("Client Login");
   await loadSite().catch(() => null);
   pendingVerifyEmail = "";
+  if (ME && ME.realm === "client") return go("client-dashboard");
   const notice = AUTH_NOTICE;
   AUTH_NOTICE = "";
   render(
     authCard(
-      "Login",
-      "Access your FundX Network dashboard.",
+      "Client Area login",
+      "Sign in to your FundX Network Client Area dashboard.",
       `<form id="loginForm" onsubmit="submitLogin(event)" novalidate>
         <label for="lEmail">Email</label><input id="lEmail" name="email" type="email" autocomplete="email" required><em data-f="email"></em>
         <label for="lPw">Password</label>
         <div class="pw"><input id="lPw" name="password" type="password" autocomplete="current-password" required><button type="button" class="eye" aria-label="Show password" onclick="togglePw('lPw',this)">Show</button></div>
         <em data-f="password"></em>
         <label style="display:flex;align-items:center;gap:6px;margin-top:10px"><input type="checkbox" name="remember_me"> Remember me for 30 days</label>
-        <button class="btn" type="submit" style="width:100%;margin-top:8px">Login</button>
+        <button class="btn" type="submit" style="width:100%;margin-top:8px">Sign in to Client Area</button>
         <div class="ms${notice ? " e" : ""}" role="alert">${esc(notice)}</div>
         <button type="button" class="btn o" id="resendBtn" style="display:none;margin-top:8px;width:100%" onclick="resendLoginVerification(this)">Resend verification email</button>
-        <p class="m" style="margin-top:14px"><a href="#forgot-password">Forgot password?</a> &middot; <a href="#register">Create a customer account</a></p>
+        <p class="m" style="margin-top:14px"><a href="#forgot-password">Forgot password?</a> &middot; <a href="#register">Create a client account</a></p>
+        <p class="m" style="margin-top:8px">Website owner or administrator? <a href="#admin-login">Sign in to the Admin Panel</a>.</p>
       </form>`,
     ),
   );
@@ -69,23 +71,14 @@ async function submitLogin(ev) {
     try {
       const res = await api("/api/auth/login", {
         method: "POST",
-        body: { email, password, remember_me: !!form.remember_me.checked },
+        area: "client",
+        body: { email, password, remember_me: !!form.remember_me.checked, area: "client" },
       });
-      ME = res.user;
-      ME_ERROR = null;
-      ME_CHECKED = true;
-      AUTH_NOTICE = "";
-      applySessionMeta(res);
-      pendingVerifyEmail = "";
-      T("Signed in successfully.");
-      const fallback = isAdminRole(res.user.role) ? "admin-dashboard" : "client-dashboard";
-      const next = parseHash().params.get("next") || "";
-      const safeNext = /^(admin|client)-[a-z0-9-]+$/.test(next) ? next : "";
-      if (safeNext && !(safeNext.startsWith("admin-") && !isAdminRole(res.user.role))) {
-        go(safeNext);
-      } else {
-        go(fallback);
+      if (res.requires_2fa) {
+        renderTwoFactorChallenge("client", email);
+        return;
       }
+      completeAreaSignIn("client", res);
     } catch (err) {
       formMsg(form, err.message, "e");
       if (err.code === "EMAIL_NOT_VERIFIED") {
@@ -93,6 +86,135 @@ async function submitLogin(ev) {
         const rb = $("#resendBtn");
         if (rb) rb.style.display = "block";
       }
+    }
+  });
+}
+
+/* ------------------------------------------------------------ admin sign-in */
+
+async function pageAdminLogin() {
+  setTitle("Admin Panel Login");
+  await loadSite().catch(() => null);
+  if (isAdmin()) return go("admin-dashboard");
+  const notice = AUTH_NOTICE;
+  AUTH_NOTICE = "";
+  render(
+    authCard(
+      "Admin Panel login",
+      "Administrator access for FundX Network staff only.",
+      `<form id="adminLoginForm" onsubmit="submitAdminLogin(event)" novalidate>
+        <label for="alEmail">Admin email</label><input id="alEmail" name="email" type="email" autocomplete="email" required><em data-f="email"></em>
+        <label for="alPw">Password</label>
+        <div class="pw"><input id="alPw" name="password" type="password" autocomplete="current-password" required><button type="button" class="eye" aria-label="Show password" onclick="togglePw('alPw',this)">Show</button></div>
+        <em data-f="password"></em>
+        <label style="display:flex;align-items:center;gap:6px;margin-top:10px"><input type="checkbox" name="remember_me"> Remember me for 30 days</label>
+        <button class="btn" type="submit" style="width:100%;margin-top:8px">Sign in to Admin Panel</button>
+        <div class="ms${notice ? " e" : ""}" role="alert">${esc(notice)}</div>
+        <p class="m" style="margin-top:14px"><a href="#admin-forgot-password">Forgot admin password?</a></p>
+        <p class="m" style="margin-top:8px">Looking for your client account? <a href="#login">Client Area login</a>.</p>
+      </form>`,
+    ),
+  );
+}
+
+async function submitAdminLogin(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  clearErrors(form);
+  const btn = ev.submitter || form.querySelector("button[type=submit]");
+  const email = form.email.value.trim();
+  const password = form.password.value;
+  if (!email) {
+    form.querySelector('em[data-f="email"]').textContent = "Enter your email address";
+    return;
+  }
+  if (!password) {
+    form.querySelector('em[data-f="password"]').textContent = "Enter your password";
+    return;
+  }
+  await busy(btn, async () => {
+    try {
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        area: "admin",
+        body: { email, password, remember_me: !!form.remember_me.checked, area: "admin" },
+      });
+      if (res.requires_2fa) {
+        renderTwoFactorChallenge("admin", email);
+        return;
+      }
+      completeAreaSignIn("admin", res);
+    } catch (err) {
+      formMsg(form, err.message, "e");
+    }
+  });
+}
+
+function completeAreaSignIn(area, res) {
+  const target = area === "admin" ? "admin" : "client";
+  setIdentity(target, res.user);
+  if (target === "admin") ADMIN_ME_ERROR = null;
+  else ME_ERROR = null;
+  ME_CHECKED = true;
+  AUTH_NOTICE = "";
+  applySessionMeta(res, target);
+  pendingVerifyEmail = "";
+  T(target === "admin" ? "Signed in to the Admin Panel." : "Signed in successfully.");
+  const fallback = target === "admin" ? "admin-dashboard" : "client-dashboard";
+  const next = parseHash().params.get("next") || "";
+  const safeNext = target === "admin" ? /^admin-[a-z0-9-]+$/ : /^client-[a-z0-9-]+$/;
+  go(safeNext.test(next) ? next : fallback);
+}
+
+function renderTwoFactorChallenge(area, email) {
+  setTitle("Two-factor verification");
+  const target = area === "admin" ? "admin" : "client";
+  render(
+    authCard(
+      "Two-factor verification",
+      `Enter the 6-digit code from your authenticator app for <b>${esc(email)}</b>.`,
+      `<form id="tfaForm" onsubmit="submitTwoFactor(event)" data-area="${target}" novalidate>
+        <label for="tfaCode">Authentication code</label>
+        <input id="tfaCode" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" maxlength="9" required>
+        <em data-f="code"></em>
+        <button class="btn" type="submit" style="width:100%;margin-top:8px">Verify and sign in</button>
+        <div class="ms" role="alert"></div>
+        <p class="m" style="margin-top:12px">Lost your authenticator app? Enter one of your recovery codes instead (for example <b>ABCD-EFGH</b>).</p>
+        <button type="button" class="btn o" style="width:100%;margin-top:8px" onclick="backToAreaLogin('${target}')">Back to sign in</button>
+      </form>`,
+    ),
+  );
+  const input = $("#tfaCode");
+  if (input) setTimeout(() => input.focus(), 30);
+}
+
+function backToAreaLogin(area) {
+  go(area === "admin" ? "admin-login" : "login");
+}
+
+async function submitTwoFactor(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  clearErrors(form);
+  const area = form.dataset.area === "admin" ? "admin" : "client";
+  const btn = ev.submitter || form.querySelector("button[type=submit]");
+  const code = form.code.value.trim();
+  if (!code) {
+    form.querySelector('em[data-f="code"]').textContent = "Enter your authentication code";
+    return;
+  }
+  await busy(btn, async () => {
+    try {
+      const res = await api("/api/auth/2fa/verify", { method: "POST", area, body: { code, area } });
+      completeAreaSignIn(area, res);
+    } catch (err) {
+      if (err.code === "CHALLENGE_EXPIRED" || err.code === "TOO_MANY_ATTEMPTS") {
+        AUTH_NOTICE = err.message;
+        go(area === "admin" ? "admin-login" : "login");
+        return;
+      }
+      applyFieldErrors(form, err);
+      form.code.focus();
     }
   });
 }
@@ -215,17 +337,28 @@ async function resendFromPage(btn) {
 async function pageForgot() {
   setTitle("Forgot Password");
   await loadSite().catch(() => null);
-  render(
-    authCard(
-      "Forgot password",
-      "Enter your account email and we'll send a reset link.",
-      `<form id="forgotForm" onsubmit="submitForgot(event)" novalidate>
-        <label for="fEmail">Email</label><input id="fEmail" name="email" type="email" autocomplete="email" required><em data-f="email"></em>
-        <button class="btn" type="submit" style="width:100%;margin-top:8px">Send reset link</button>
-        <div class="ms" role="alert"></div>
-        <p class="m" style="margin-top:14px"><a href="#login">Back to login</a></p>
-      </form>`,
-    ),
+  render(forgotCard("client"));
+}
+
+async function pageAdminForgot() {
+  setTitle("Forgot Admin Password");
+  await loadSite().catch(() => null);
+  render(forgotCard("admin"));
+}
+
+function forgotCard(area) {
+  const target = area === "admin" ? "admin" : "client";
+  const label = target === "admin" ? "admin" : "client";
+  const back = target === "admin" ? "admin-login" : "login";
+  return authCard(
+    target === "admin" ? "Forgot admin password" : "Forgot password",
+    `Enter the email for your ${label} account and we'll send a reset link for that account only.`,
+    `<form id="forgotForm" onsubmit="submitForgot(event)" data-area="${target}" novalidate>
+      <label for="fEmail">Email</label><input id="fEmail" name="email" type="email" autocomplete="email" required><em data-f="email"></em>
+      <button class="btn" type="submit" style="width:100%;margin-top:8px">Send reset link</button>
+      <div class="ms" role="alert"></div>
+      <p class="m" style="margin-top:14px"><a href="#${back}">Back to login</a></p>
+    </form>`,
   );
 }
 
@@ -234,6 +367,7 @@ async function submitForgot(ev) {
   const form = ev.target;
   clearErrors(form);
   const btn = ev.submitter || form.querySelector("button[type=submit]");
+  const area = form.dataset.area === "admin" ? "admin" : "client";
   const email = form.email.value.trim();
   if (!email) {
     form.querySelector('em[data-f="email"]').textContent = "Enter your email address";
@@ -241,7 +375,7 @@ async function submitForgot(ev) {
   }
   await busy(btn, async () => {
     try {
-      const res = await api("/api/auth/forgot-password", { method: "POST", body: { email } });
+      const res = await api("/api/auth/forgot-password", { method: "POST", area, body: { email, area } });
       formMsg(form, res.message || "If an account exists, a reset link has been sent.", "s");
       T("Reset request received.");
     } catch (err) {
@@ -300,12 +434,13 @@ async function submitReset(ev) {
         method: "POST",
         body: { token, new_password: form.new_password.value, confirm_password: form.confirm_password.value },
       });
+      const loginRoute = res.area === "admin" ? "admin-login" : "login";
       render(
         authCard(
           "Password reset",
           "",
           `<div class="ms s" role="status">${esc(res.message || "Your password has been reset.")}</div>
-          <a class="btn" style="margin-top:12px;width:100%;text-align:center" href="#login">Sign in with your new password</a>`,
+          <a class="btn" style="margin-top:12px;width:100%;text-align:center" href="#${loginRoute}">Sign in with your new password</a>`,
         ),
       );
       T("Password reset successfully.");

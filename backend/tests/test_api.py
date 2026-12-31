@@ -37,8 +37,11 @@ def register_and_verify(client, outbox, full_name, email, password=USER_PASSWORD
     return client
 
 
-def login(client, email, password=USER_PASSWORD):
-    res = client.post("/api/auth/login", json={"email": email, "password": password, "remember_me": False})
+def login(client, email, password=USER_PASSWORD, area="client"):
+    res = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": password, "remember_me": False, "area": area},
+    )
     return res
 
 
@@ -236,7 +239,7 @@ def test_payment_requires_open_collection_and_interest(client, outbox, state):
 
 def test_admin_login_and_overview(client, state):
     admin = new_client()
-    res = login(admin, ADMIN_EMAIL, ADMIN_PASSWORD)
+    res = login(admin, ADMIN_EMAIL, ADMIN_PASSWORD, area="admin")
     assert res.status_code == 200, res.text
     assert res.json()["user"]["role"] == "admin"
     state["admin"] = admin
@@ -752,6 +755,7 @@ def test_email_delivery_failures_are_reported(client, outbox, monkeypatch):
             "email": "pending-user@example.com",
             "password_hash": "x",
             "role": "user",
+            "realm": "client",
             "is_verified": False,
             "verified_at": None,
             "status": "active",
@@ -775,7 +779,7 @@ def test_email_delivery_failures_are_reported(client, outbox, monkeypatch):
 
 def test_admin_email_status_endpoint(outbox, state):
     admin = new_client()
-    assert login(admin, ADMIN_EMAIL, ADMIN_PASSWORD).status_code == 200
+    assert login(admin, ADMIN_EMAIL, ADMIN_PASSWORD, area="admin").status_code == 200
     res = admin.get("/api/admin/email-status")
     assert res.status_code == 200
     body = res.json()
@@ -803,6 +807,7 @@ def _seed_owner():
             "password_hash": hash_password(OWNER_PASSWORD),
             "discord_username": "",
             "role": "owner",
+            "realm": "admin",
             "is_verified": True,
             "verified_at": now,
             "status": "active",
@@ -818,7 +823,7 @@ def test_owner_role_and_admin_account_management(client, outbox, state):
 
     _seed_owner()
     owner = new_client()
-    res = login(owner, OWNER_EMAIL, OWNER_PASSWORD)
+    res = login(owner, OWNER_EMAIL, OWNER_PASSWORD, area="admin")
     assert res.status_code == 200, res.text
     assert res.json()["user"]["role"] == "owner"
 
@@ -865,7 +870,7 @@ def test_owner_role_and_admin_account_management(client, outbox, state):
 
     # The new administrator can sign in and use the admin panel, but cannot manage admins.
     new_admin = new_client()
-    login_res = login(new_admin, "support-admin@example.com", "SupportPass-2026")
+    login_res = login(new_admin, "support-admin@example.com", "SupportPass-2026", area="admin")
     assert login_res.status_code == 200, login_res.text
     assert login_res.json()["user"]["role"] == "admin"
     assert new_admin.get("/api/admin/overview").status_code == 200

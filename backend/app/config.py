@@ -88,6 +88,12 @@ class Settings:
         self.seed_data: bool = _bool("SEED_DATA", True)
         self.rate_limit_enabled: bool = _bool("RATE_LIMIT_ENABLED", True)
 
+        self.totp_issuer: str = os.environ.get("TOTP_ISSUER", "FundX Network").strip() or "FundX Network"
+        # Dedicated key material for encrypting TOTP secrets at rest and peppering
+        # recovery-code hashes. Falls back to a key derived from the JWT secret so
+        # existing deployments work without new configuration.
+        self.two_factor_key: str = os.environ.get("TWO_FACTOR_ENCRYPTION_KEY", "").strip()
+
     @property
     def email_from_address(self) -> str:
         if self.email_from:

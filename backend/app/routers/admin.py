@@ -408,8 +408,8 @@ def owner_create_admin(payload: AdminAccountIn, request: Request) -> dict[str, A
     if len(full_name) < 2:
         api_error(422, "VALIDATION_ERROR", "Enter the administrator's full name.", {"full_name": "Enter at least 2 characters"})
     validate_password(payload.password)
-    if db.users.find_one({"email": email}):
-        api_error(409, "EMAIL_IN_USE", "An account with this email already exists.", {"email": "Email already registered"})
+    if db.users.find_one({"email": email, "realm": "admin"}):
+        api_error(409, "EMAIL_IN_USE", "An administrator account with this email already exists.", {"email": "Email already registered"})
     now = utcnow()
     doc = {
         "full_name": full_name,
@@ -417,6 +417,7 @@ def owner_create_admin(payload: AdminAccountIn, request: Request) -> dict[str, A
         "password_hash": hash_password(payload.password),
         "discord_username": "",
         "role": "admin",
+        "realm": "admin",
         "is_verified": True,
         "verified_at": now,
         "status": "active",
