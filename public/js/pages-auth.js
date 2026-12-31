@@ -228,9 +228,9 @@ async function resendLoginVerification(btn) {
   await busy(btn, async () => {
     try {
       const res = await api("/api/auth/resend-verification", { method: "POST", body: { email } });
-      T(res.message || "Verification email sent.");
+      T(res.message || "Verification email requested.");
       const rb = $("#resendBtn");
-      if (rb) rb.style.display = "none";
+      if (rb) rb.style.display = res.email_delivered === true ? "none" : "block";
     } catch (err) {
       T(err.message, "e");
     }
@@ -297,16 +297,25 @@ async function submitRegister(ev) {
         },
       });
       pendingVerifyEmail = res.email || email;
-      T("Verification email sent.");
-      render(
-        authCard(
-          "Check your email",
-          "Your account was created and the verification email was sent.",
-          `<div class="ms s" role="status">Verification email sent to <b>${esc(pendingVerifyEmail)}</b>. Click the link in the email to verify your address, then sign in. The link expires in 24 hours.</div>
-          <div class="ch" style="margin-top:14px"><a class="btn" href="#login">Go to Login</a><button class="btn o" onclick="resendFromPage(this)">Resend email</button></div>
-          <p class="m" style="margin-top:12px">Can't find it? Check your spam folder or contact support.</p>`,
-        ),
-      );
+      if (res.email_delivered === true) {
+        T("Verification email sent.");
+        render(verificationSentCard(pendingVerifyEmail));
+      } else {
+        T("Account created, but the verification email could not be sent.", "e");
+        const detail = res.email_error
+          ? `<p class="m" style="margin-top:10px">Email service detail: ${esc(res.email_error)}</p>`
+          : "";
+        render(
+          authCard(
+            "Account created",
+            "We couldn't send the verification email yet.",
+            `<div class="ms e" role="alert">${esc(res.message || `Your account was created, but the verification email could not be sent to ${pendingVerifyEmail} right now.`)}</div>
+            ${detail}
+            <div class="ch" style="margin-top:14px"><button class="btn" onclick="resendFromPage(this)">Resend verification email</button><a class="btn o" href="#login">Go to Login</a></div>
+            <p class="m" style="margin-top:12px">Your account is saved. Retrying the email will not create a duplicate account.</p>`,
+          ),
+        );
+      }
     } catch (err) {
       applyFieldErrors(form, err);
       if (err.code === "EMAIL_IN_USE") {
@@ -318,6 +327,16 @@ async function submitRegister(ev) {
   });
 }
 
+function verificationSentCard(email) {
+  return authCard(
+    "Check your email",
+    "Your account was created and the verification email was sent.",
+    `<div class="ms s" role="status">Verification email sent to <b>${esc(email)}</b>. Click the link in the email to verify your address, then sign in. The link expires in 24 hours.</div>
+    <div class="ch" style="margin-top:14px"><a class="btn" href="#login">Go to Login</a><button class="btn o" onclick="resendFromPage(this)">Resend email</button></div>
+    <p class="m" style="margin-top:12px">Can't find it? Check your spam folder or contact support.</p>`,
+  );
+}
+
 async function resendFromPage(btn) {
   const email = pendingVerifyEmail;
   if (!email) {
@@ -327,7 +346,12 @@ async function resendFromPage(btn) {
   await busy(btn, async () => {
     try {
       const res = await api("/api/auth/resend-verification", { method: "POST", body: { email } });
-      T(res.message || "Verification email sent.");
+      if (res.email_delivered === true) {
+        T("Verification email sent.");
+        render(verificationSentCard(email));
+      } else {
+        T(res.message || "Verification email requested.");
+      }
     } catch (err) {
       T(err.message, "e");
     }
@@ -504,8 +528,9 @@ async function submitResendVerify(ev) {
   await busy(btn, async () => {
     try {
       const res = await api("/api/auth/resend-verification", { method: "POST", body: { email } });
-      formMsg(form, res.message || "If the account exists, a new verification email has been sent.", "s");
-      T("Verification email requested.");
+      const delivered = res.email_delivered === true;
+      formMsg(form, res.message || "If the account exists, a new verification email has been sent.", delivered ? "s" : "");
+      T(delivered ? "Verification email sent." : "Verification email requested.");
     } catch (err) {
       applyFieldErrors(form, err);
     }

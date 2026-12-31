@@ -17,16 +17,36 @@ def _is_local_base(url: str) -> bool:
     return host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 
+def _hostname(value: str) -> str:
+    host = (value or "").strip().split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0]
+    if "@" in host:
+        host = host.rsplit("@", 1)[-1]
+    if host.startswith("["):
+        return host.split("]", 1)[0].lower() + "]"
+    return host.split(":", 1)[0].strip().lower()
+
+
 def frontend_base(request: Any | None = None) -> str:
+    """Base URL for links in emails.
+
+    Uses the host the visitor is actually browsing so links keep working on
+    preview and production domains, but only when the browser sent an Origin
+    that matches the request host (or when no cross-site Origin is present),
+    which keeps forged host headers from redirecting links elsewhere.
+    """
     configured = settings.frontend_url
-    if request is not None and (not configured or _is_local_base(configured)):
-        origin = (request.headers.get("origin") or "").strip().rstrip("/")
-        if origin.startswith(("http://", "https://")) and not _is_local_base(origin):
-            return origin
-        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
-        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
-        if host and not _is_local_base(f"//{host}"):
-            return f"{proto}://{host}"
+    if request is None:
+        return configured
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    forwarded_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    request_host = _hostname(forwarded_host)
+    if origin.startswith(("http://", "https://")) and request_host and _hostname(origin) == request_host:
+        return origin
+    if not origin and request_host:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip().lower()
+        if proto not in {"http", "https"}:
+            proto = "https"
+        return f"{proto}://{forwarded_host}"
     return configured
 
 

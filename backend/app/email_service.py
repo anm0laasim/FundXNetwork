@@ -1,6 +1,8 @@
 import html
 import json
 import logging
+import time
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,20 @@ log = logging.getLogger("fundx.email")
 BRAND_BLUE = "#1aa3ff"
 BRAND_NAVY = "#06122b"
 BRAND_BG = "#040b18"
+
+RESEND_API = "https://api.resend.com"
+DOMAIN_CACHE_SECONDS = 300.0
+
+
+def sender_address(from_header: str) -> str:
+    """Extract the bare address from a From header like `Name <user@domain>`."""
+    _, address = parseaddr(from_header or "")
+    return (address or "").strip().lower()
+
+
+def sender_domain(from_header: str) -> str:
+    address = sender_address(from_header)
+    return address.rsplit("@", 1)[-1] if "@" in address else ""
 
 
 def render_email(
@@ -75,12 +91,31 @@ def _resend_error(response: httpx.Response) -> str:
     return (response.text or f"HTTP {response.status_code}").strip()[:400]
 
 
-def _deliver(to: str, subject: str, html_body: str) -> tuple[str, str | None, str | None]:
-    """Return (status, provider_id, error).
+def _sender_candidates() -> list[str]:
+    """Senders to try in order for the next message.
+
+    Resend rejects mail from a domain that is not verified in the account, so
+    when the configured sender domain is unverified the verified-capable
+    fallback (Resend's test address by default) is tried first.
+    """
+    primary = settings.email_from_address
+    fallback = settings.email_fallback_from.strip()
+    candidates = [primary]
+    if fallback and sender_address(fallback) != sender_address(primary):
+        if _sender_domain_verified(primary) is False:
+            candidates.insert(0, fallback)
+        else:
+            candidates.append(fallback)
+    return candidates
+
+
+def _deliver(to: str, subject: str, html_body: str) -> tuple[str, str | None, str | None, str | None]:
+    """Return (status, provider_id, error, sender).
 
     "sent" is only returned after Resend accepts the message. "logged" is the
     explicit development outbox used when EMAIL_DEV_MODE=true. Any missing
-    configuration or provider rejection returns "failed" with a reason.
+    configuration or provider rejection returns "failed" with the provider's
+    own reason, so callers never report a false success.
     """
     if settings.email_dev_mode:
         # Development outbox: keep a local copy so developers can open verification
@@ -92,46 +127,58 @@ def _deliver(to: str, subject: str, html_body: str) -> tuple[str, str | None, st
                 fh.write(json.dumps({"to": to, "subject": subject, "html": html_body}) + "\n")
         except OSError as exc:
             log.error("Dev outbox write failed: %s", exc)
-            return "failed", None, "Development email outbox is not writable."
+            return "failed", None, "Development email outbox is not writable.", None
         log.info("[email:dev] to=%s subject=%s", to, subject)
-        return "logged", None, None
+        return "logged", None, None, None
     if not settings.resend_api_key:
         error = "Email service is not configured (RESEND_API_KEY is missing)."
         log.error("Resend not configured: %s", error)
-        return "failed", None, error
+        return "failed", None, error, None
 
-    payload = {"from": settings.email_from_address, "to": [to], "subject": subject, "html": html_body}
+    candidates = _sender_candidates()
     headers = {"Authorization": f"Bearer {settings.resend_api_key}", "Content-Type": "application/json"}
     last_error = "Email provider did not respond."
-    for attempt in (1, 2):
-        try:
-            response = httpx.post("https://api.resend.com/emails", headers=headers, json=payload, timeout=12.0)
-        except Exception as exc:  # pragma: no cover - network dependent
-            last_error = f"Email provider request failed: {exc}"[:400]
-            log.warning("Resend request error (attempt %s) to=%s: %s", attempt, to, exc)
-            if attempt == 1:
-                continue
-            return "failed", None, last_error
-        if response.status_code >= 500:
-            last_error = _resend_error(response)
-            log.warning("Resend server error (%s, attempt %s) to=%s: %s", response.status_code, attempt, to, last_error)
-            if attempt == 1:
-                continue
-            return "failed", None, last_error
-        if response.status_code >= 400:
-            error = _resend_error(response)
-            log.warning("Resend rejected email (%s) to=%s from=%s: %s", response.status_code, to, settings.email_from_address, error)
-            return "failed", None, error
-        try:
-            data = response.json()
-        except ValueError:
-            data = {}
-        provider_id = str((data or {}).get("id") or "").strip() or None
-        if not provider_id:
-            log.warning("Resend accepted request without an id to=%s", to)
-        log.info("Resend accepted email to=%s id=%s subject=%s", to, provider_id, subject)
-        return "sent", provider_id, None
-    return "failed", None, last_error
+    last_sender = candidates[0] if candidates else settings.email_from_address
+    for sender in candidates:
+        last_sender = sender
+        payload = {"from": sender, "to": [to], "subject": subject, "html": html_body}
+        for attempt in (1, 2):
+            try:
+                response = httpx.post(f"{RESEND_API}/emails", headers=headers, json=payload, timeout=12.0)
+            except Exception as exc:  # pragma: no cover - network dependent
+                last_error = f"Email provider request failed: {exc}"[:400]
+                log.warning("Resend request error (attempt %s) to=%s from=%s: %s", attempt, to, sender, exc)
+                if attempt == 1:
+                    continue
+                return "failed", None, last_error, sender
+            if response.status_code == 429 or response.status_code >= 500:
+                last_error = _resend_error(response)
+                log.warning(
+                    "Resend transient error (%s, attempt %s) to=%s from=%s: %s",
+                    response.status_code, attempt, to, sender, last_error,
+                )
+                if attempt == 1:
+                    time.sleep(0.6)
+                    continue
+                break
+            if response.status_code >= 400:
+                error = _resend_error(response)
+                log.warning("Resend rejected email (%s) to=%s from=%s: %s", response.status_code, to, sender, error)
+                last_error = error
+                if "not verified" in error.lower():
+                    _invalidate_domain_cache()
+                    break
+                return "failed", None, error, sender
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            provider_id = str((data or {}).get("id") or "").strip() or None
+            if not provider_id:
+                log.warning("Resend accepted request without an id to=%s from=%s", to, sender)
+            log.info("Resend accepted email to=%s id=%s from=%s subject=%s", to, provider_id, sender, subject)
+            return "sent", provider_id, None, sender
+    return "failed", None, last_error, last_sender
 
 
 def email_delivery_ok(result: dict[str, Any] | None) -> bool:
@@ -141,13 +188,13 @@ def email_delivery_ok(result: dict[str, Any] | None) -> bool:
 def email_config_status() -> dict[str, Any]:
     """Sanitized email configuration summary for admin diagnostics."""
     from_addr = settings.email_from_address
-    sender_domain = from_addr.rsplit("@", 1)[-1].rstrip(">").strip() if "@" in from_addr else ""
     return {
         "mode": settings.email_delivery_mode,
         "dev_mode": settings.email_dev_mode,
         "api_key_configured": bool(settings.resend_api_key),
         "from_address": from_addr,
-        "sender_domain": sender_domain,
+        "sender_domain": sender_domain(from_addr),
+        "fallback_from": settings.email_fallback_from or None,
         "frontend_url": settings.frontend_url,
         "support_email": settings.support_email,
     }
@@ -156,11 +203,46 @@ def email_config_status() -> dict[str, Any]:
 _domain_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
 
+def _invalidate_domain_cache() -> None:
+    _domain_cache.update({"at": 0.0, "data": None})
+
+
+def _sender_domain_verified(from_header: str) -> bool | None:
+    """Whether Resend reports the sender domain as verified (None = unknown)."""
+    status = resend_domain_status()
+    if not status.get("available"):
+        return None
+    domain = sender_domain(from_header)
+    if not domain:
+        return False
+    for item in status.get("domains") or []:
+        name = (item.get("name") or "").lower()
+        if name and (domain == name or domain.endswith("." + name)):
+            return item.get("status") == "verified"
+    return False
+
+
+def email_delivery_summary() -> dict[str, Any]:
+    """Which sender real mail will use right now, and whether it is a stopgap."""
+    primary = settings.email_from_address
+    verified = _sender_domain_verified(primary)
+    fallback = settings.email_fallback_from.strip()
+    fallback_usable = bool(fallback) and sender_address(fallback) != sender_address(primary)
+    using_fallback = verified is False and fallback_usable
+    return {
+        "dev_mode": settings.email_dev_mode,
+        "configured_sender": primary,
+        "configured_domain": sender_domain(primary),
+        "sender_verified": verified,
+        "fallback_sender": fallback if fallback_usable else None,
+        "effective_sender": fallback if using_fallback else primary,
+        "using_fallback": using_fallback,
+    }
+
+
 def resend_domain_status(force: bool = False) -> dict[str, Any]:
     """Fetch Resend domain verification details (DNS records needed for delivery)."""
-    import time
-
-    if not force and _domain_cache["data"] is not None and time.time() - _domain_cache["at"] < 60:
+    if not force and _domain_cache["data"] is not None and time.time() - _domain_cache["at"] < DOMAIN_CACHE_SECONDS:
         return _domain_cache["data"]
     if settings.email_dev_mode or not settings.resend_api_key:
         return {"available": False, "reason": "Resend is not active in the current mode.", "domains": []}
@@ -247,18 +329,33 @@ def send_email(
         "updated_at": now,
     }
     result = db.notifications.insert_one(notification)
-    status, provider_id, error = _deliver(to, subject, body_html)
+    outcome = _deliver(to, subject, body_html)
+    status, provider_id, error = outcome[0], outcome[1], outcome[2]
+    used_sender = outcome[3] if len(outcome) > 3 else None
     db.notifications.update_one(
         {"_id": result.inserted_id},
-        {"$set": {"email_status": status, "status": status, "provider_id": provider_id, "email_error": error, "updated_at": utcnow()}},
+        {
+            "$set": {
+                "email_status": status,
+                "status": status,
+                "provider_id": provider_id,
+                "email_error": error,
+                "sender": used_sender,
+                "updated_at": utcnow(),
+            }
+        },
     )
-    log.info("email delivery to=%s category=%s status=%s provider_id=%s", to, category, status, provider_id)
+    log.info(
+        "email delivery to=%s category=%s status=%s provider_id=%s sender=%s",
+        to, category, status, provider_id, used_sender,
+    )
     return {
         "id": str(result.inserted_id),
         "status": status,
         "error": error,
         "delivered": status in {"sent", "logged"},
         "provider_id": provider_id,
+        "sender": used_sender,
     }
 
 

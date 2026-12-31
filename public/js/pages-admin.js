@@ -1393,13 +1393,17 @@ async function adminNotifications() {
       cfg.mode === "resend" ? "Resend API" : cfg.mode === "dev_outbox" ? "Development outbox (no real emails)" : "Not configured";
     const senderDomain = cfg.sender_domain || "";
     const domains = st.domains || [];
+    const delivery = st.delivery || null;
     const matching = domains.filter((x) => x.name && (senderDomain === x.name || senderDomain.endsWith("." + x.name)));
     const senderVerified = matching.some((x) => x.status === "verified");
+    const effectiveSender = delivery && delivery.effective_sender ? delivery.effective_sender : cfg.from_address || "—";
     let warning = "";
     if (cfg.mode === "dev_outbox") {
       warning = `<div class="ms e" role="alert">Development outbox is active (EMAIL_DEV_MODE=true). Emails are only written to a local file and are never delivered. Set EMAIL_DEV_MODE=false on the backend to send real emails.</div>`;
     } else if (cfg.mode === "unconfigured") {
       warning = `<div class="ms e" role="alert">RESEND_API_KEY is missing on the backend, so verification and reset emails cannot be sent.</div>`;
+    } else if (delivery && delivery.using_fallback) {
+      warning = `<div class="ms e" role="alert">The sender domain <b>${esc(senderDomain || "—")}</b> is not verified in Resend, so Resend rejects email from it. Mail is temporarily sent from <b>${esc(delivery.fallback_sender || "onboarding@resend.dev")}</b>, which only delivers to the Resend account owner's address. Add the DNS records below at your domain registrar, then click "Recheck status" to email every user.</div>`;
     } else if (senderDomain === "resend.dev") {
       warning = `<div class="ms e" role="alert">Emails are sent from the Resend test address (resend.dev), which can only deliver to the Resend account owner. Verify a domain and set EMAIL_FROM to an address on that domain to email real users.</div>`;
     } else if (!st.provider_available) {
@@ -1427,6 +1431,7 @@ async function adminNotifications() {
         <dl class="kv" style="margin-top:12px">
           <dt>Delivery mode</dt><dd>${esc(modeLabel)}</dd>
           <dt>Sender</dt><dd>${esc(cfg.from_address || "—")}</dd>
+          <dt>Sender in use</dt><dd>${esc(effectiveSender)}</dd>
           <dt>API key</dt><dd>${bd(cfg.api_key_configured ? "connected" : "failed")}</dd>
           <dt>Link base URL</dt><dd>${esc(cfg.frontend_url || "—")}</dd>
           <dt>Support email</dt><dd>${esc(cfg.support_email || "—")}</dd>

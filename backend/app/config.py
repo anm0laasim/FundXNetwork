@@ -72,6 +72,13 @@ class Settings:
         self.email_from: str = os.environ.get("EMAIL_FROM", "").strip()
         self.email_dev_mode: bool = _bool("EMAIL_DEV_MODE", False)
         self.support_email: str = os.environ.get("SUPPORT_EMAIL", "support.fundxnetwork@gmail.com").strip()
+        # Used only while the configured sender domain is not verified in Resend,
+        # because Resend rejects every message sent from an unverified domain.
+        # Resend's test address still delivers to the Resend account owner, so
+        # verification keeps working for that account until DNS is verified.
+        # Set EMAIL_FALLBACK_FROM=none to disable the fallback.
+        fallback_from = os.environ.get("EMAIL_FALLBACK_FROM", "FundX Network <onboarding@resend.dev>").strip()
+        self.email_fallback_from: str = "" if fallback_from.lower() in {"none", "off", "false"} else fallback_from
 
         self.upload_dir: str = os.environ.get("UPLOAD_DIR", str(BACKEND_DIR / "uploads"))
         self.max_upload_mb: int = _int("MAX_UPLOAD_MB", 5)

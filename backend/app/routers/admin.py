@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
 
 from ..db import db, get_current_cycle
-from ..email_service import add_in_app, email_config_status, notify_admins, resend_domain_status, send_email
+from ..email_service import add_in_app, email_config_status, email_delivery_summary, notify_admins, resend_domain_status, send_email
 from ..security import (
     hash_password,
     normalize_email,
@@ -1700,6 +1700,7 @@ def admin_email_status(request: Request) -> dict[str, Any]:
     domains = resend_domain_status(force=force)
     return {
         "config": config,
+        "delivery": email_delivery_summary(),
         "domains": domains.get("domains", []),
         "provider_available": domains.get("available", False),
         "provider_reason": domains.get("reason"),

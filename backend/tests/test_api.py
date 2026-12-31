@@ -718,8 +718,6 @@ def test_logout_and_refresh_cookie_flow(outbox):
 
 
 def test_email_delivery_failures_are_reported(client, outbox, monkeypatch):
-    from datetime import datetime, timezone
-
     from app import email_service
     from app.db import db
 
@@ -728,8 +726,8 @@ def test_email_delivery_failures_are_reported(client, outbox, monkeypatch):
 
     monkeypatch.setattr(email_service, "_deliver", failing_deliver)
 
-    # Registration must not report success or leave an unverified account behind.
-    tokens_before = db.email_tokens.count_documents({})
+    # Registration reports the delivery failure honestly but keeps the account,
+    # so verification can be retried later without registering again.
     res = new_client().post(
         "/api/auth/register",
         json={
@@ -739,42 +737,61 @@ def test_email_delivery_failures_are_reported(client, outbox, monkeypatch):
             "confirm_password": USER_PASSWORD,
         },
     )
-    assert res.status_code == 502
-    assert res.json()["detail"]["code"] == "EMAIL_DELIVERY_FAILED"
-    assert db.users.count_documents({"email": "failed-delivery@example.com"}) == 0
-    assert db.email_tokens.count_documents({}) == tokens_before
+    assert res.status_code == 201
+    body = res.json()
+    assert body["account_created"] is True
+    assert body["email_delivered"] is False
+    assert body["email_status"] == "failed"
+    assert "could not be sent" in body["message"]
+    assert "not verified" in (body["email_error"] or "")
+    account = db.users.find_one({"email": "failed-delivery@example.com", "realm": "client"})
+    assert account and account["is_verified"] is False
+    assert db.email_tokens.count_documents({"user_id": account["_id"], "kind": "verification"}) == 1
     failure = db.notifications.find_one({"to": "failed-delivery@example.com", "category": "email_verification"})
     assert failure and failure["email_status"] == "failed"
     assert "not verified" in (failure.get("email_error") or "")
+    assert db.notifications.count_documents({"to": "failed-delivery@example.com", "category": "registration"}) == 0
 
-    # Resending verification to a pending account also reports the failure.
-    now = datetime.now(timezone.utc)
-    pending = db.users.insert_one(
-        {
-            "full_name": "Pending User",
-            "email": "pending-user@example.com",
-            "password_hash": "x",
-            "role": "user",
-            "realm": "client",
-            "is_verified": False,
-            "verified_at": None,
-            "status": "active",
-            "created_at": now,
-            "updated_at": now,
-        }
+    # Registering the same email again never creates a duplicate account.
+    dup = new_client().post(
+        "/api/auth/register",
+        json={
+            "full_name": "Failed Delivery",
+            "email": "failed-delivery@example.com",
+            "password": USER_PASSWORD,
+            "confirm_password": USER_PASSWORD,
+        },
     )
-    res = new_client().post("/api/auth/resend-verification", json={"email": "pending-user@example.com"})
+    assert dup.status_code == 409
+    assert dup.json()["detail"]["code"] == "EMAIL_IN_USE"
+    assert db.users.count_documents({"email": "failed-delivery@example.com"}) == 1
+
+    # Resending verification while the provider still rejects mail reports the failure.
+    res = new_client().post("/api/auth/resend-verification", json={"email": "failed-delivery@example.com"})
     assert res.status_code == 502
     assert res.json()["detail"]["code"] == "EMAIL_DELIVERY_FAILED"
-    db.users.delete_one({"_id": pending.inserted_id})
+
+    # Once the provider accepts mail again the same account recovers by resending.
+    monkeypatch.setattr(email_service, "_deliver", lambda to, subject, html_body: ("sent", "email-id-123", None))
+    res = new_client().post("/api/auth/resend-verification", json={"email": "failed-delivery@example.com"})
+    assert res.status_code == 200
+    assert res.json()["email_delivered"] is True
+    assert db.users.count_documents({"email": "failed-delivery@example.com"}) == 1
+    again = new_client().post("/api/auth/resend-verification", json={"email": "failed-delivery@example.com"})
+    assert again.status_code == 429
+    assert again.json()["detail"]["code"] == "VERIFICATION_COOLDOWN"
+    db.users.delete_many({"email": "failed-delivery@example.com"})
 
     # Password reset requests report delivery failures as well.
+    monkeypatch.setattr(email_service, "_deliver", failing_deliver)
     res = new_client().post("/api/auth/forgot-password", json={"email": "ayesha@example.com"})
     assert res.status_code == 502
     assert res.json()["detail"]["code"] == "EMAIL_DELIVERY_FAILED"
 
     # Unknown emails keep the generic anti-enumeration response.
-    assert new_client().post("/api/auth/resend-verification", json={"email": "nobody@example.com"}).status_code == 200
+    unknown = new_client().post("/api/auth/resend-verification", json={"email": "nobody@example.com"})
+    assert unknown.status_code == 200
+    assert unknown.json()["email_delivered"] is False
 
 
 def test_admin_email_status_endpoint(outbox, state):

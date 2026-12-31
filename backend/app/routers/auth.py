@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from typing import Any
 
@@ -36,8 +37,11 @@ from ..utils import api_error, clean_str, utcnow
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+log = logging.getLogger("fundx.auth")
+
 FAILED_LOGIN_LIMIT = 5
 FAILED_LOGIN_WINDOW = timedelta(minutes=15)
+VERIFICATION_COOLDOWN_SECONDS = 45
 
 
 class RegisterIn(BaseModel):
@@ -94,6 +98,15 @@ def _send_verification(user: dict[str, Any], request: Request) -> dict[str, Any]
     )
 
 
+def _email_in_use_error() -> None:
+    api_error(
+        409,
+        "EMAIL_IN_USE",
+        "An account with this email already exists. If you haven't verified it yet, use \"Resend verification email\" to get a new link.",
+        {"email": "Email already registered"},
+    )
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
     full_name = " ".join(clean_str(payload.full_name, 80).split())
@@ -104,6 +117,9 @@ def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
     if payload.password != payload.confirm_password:
         api_error(422, "PASSWORD_MISMATCH", "Passwords do not match.", {"confirm_password": "Passwords do not match"})
     discord = clean_str(payload.discord_username, 80)
+
+    if db.users.find_one({"email": email, "realm": REALM_CLIENT}):
+        _email_in_use_error()
 
     now = utcnow()
     user = {
@@ -124,31 +140,42 @@ def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
         db.users.insert_one(user)
     except Exception as exc:  # DuplicateKeyError
         if "duplicate key" in str(exc).lower() or exc.__class__.__name__ == "DuplicateKeyError":
-            api_error(409, "EMAIL_IN_USE", "An account with this email already exists.", {"email": "Email already registered"})
+            _email_in_use_error()
         raise
 
+    # The account exists from this point on, even if the email provider is down.
+    # A failed send is reported as such and can be retried with
+    # /auth/resend-verification without registering again.
     verification = _send_verification(user, request)
-    if not email_delivery_ok(verification):
-        # Roll back the pending account so the visitor can retry registration
-        # once email delivery is working, instead of being stuck unverified.
-        db.email_tokens.delete_many({"user_id": user["_id"], "kind": "verification"})
-        db.users.delete_one({"_id": user["_id"]})
-        api_error(502, "EMAIL_DELIVERY_FAILED", _email_failure_message(email, "verification"))
-
-    send_email(
-        email,
-        "Welcome to FundX Network",
-        "registration",
-        f"Welcome, {full_name.split()[0]}!",
-        "Your FundX Network account has been created. Verify your email address to activate your account, then explore the $10, $25 and $50 participation packages.",
-        details=[("Account", email)],
-        user_id=user["_id"],
-    )
+    delivered = email_delivery_ok(verification)
+    if delivered:
+        db.users.update_one(
+            {"_id": user["_id"]}, {"$set": {"verification_sent_at": utcnow(), "updated_at": utcnow()}}
+        )
+        send_email(
+            email,
+            "Welcome to FundX Network",
+            "registration",
+            f"Welcome, {full_name.split()[0]}!",
+            "Your FundX Network account has been created. Verify your email address to activate your account, then explore the $10, $25 and $50 participation packages.",
+            details=[("Account", email)],
+            user_id=user["_id"],
+        )
+        message = f"Verification email sent to {email}. Check your inbox and spam folder to activate your account."
+    else:
+        log.error("Verification email failed for new account %s: %s", email, verification.get("error"))
+        message = (
+            f"Your account was created, but the verification email could not be sent to {email} right now. "
+            f"Use \"Resend verification email\" to try again, or contact {settings.support_email}."
+        )
     return {
-        "message": f"Verification email sent to {email}. Check your inbox and spam folder to activate your account.",
+        "message": message,
         "requires_verification": True,
+        "account_created": True,
         "email": email,
+        "email_delivered": delivered,
         "email_status": verification.get("status"),
+        "email_error": None if delivered else verification.get("error"),
     }
 
 
@@ -159,10 +186,14 @@ def _verify_email_token(token: str) -> dict[str, Any]:
     user = db.users.find_one({"_id": token_doc["user_id"]})
     if not user:
         api_error(400, "INVALID_TOKEN", "This verification link is invalid or has expired. Request a new one.")
+    now = utcnow()
+    db.email_tokens.update_many(
+        {"user_id": user["_id"], "kind": "verification", "used_at": None}, {"$set": {"used_at": now}}
+    )
     if not user.get("is_verified"):
-        now = utcnow()
         db.users.update_one(
-            {"_id": user["_id"]}, {"$set": {"is_verified": True, "verified_at": now, "updated_at": now}}
+            {"_id": user["_id"]},
+            {"$set": {"is_verified": True, "verified_at": now, "updated_at": now, "verification_sent_at": None}},
         )
         add_in_app(
             user["_id"],
@@ -191,12 +222,35 @@ def resend_verification(payload: EmailIn, request: Request) -> dict[str, Any]:
     email = normalize_email(payload.email)
     # Only client accounts are email-verified; admin accounts are created verified.
     user = db.users.find_one({"email": email, "realm": REALM_CLIENT})
-    if user and not user.get("is_verified") and user.get("status") == "active":
-        result = _send_verification(user, request)
-        if not email_delivery_ok(result):
-            api_error(502, "EMAIL_DELIVERY_FAILED", _email_failure_message(email, "verification"))
-        return {"message": f"A new verification email has been sent to {email}. Check your inbox and spam folder."}
-    return {"message": "If the account exists and is not verified, a new verification email has been sent."}
+    if not user or user.get("is_verified") or user.get("status") != "active":
+        # Deliberately neutral so the endpoint cannot be used to probe accounts.
+        return {
+            "message": "If an account with that email exists and is not verified yet, a new verification email will be sent.",
+            "email_delivered": False,
+        }
+    now = utcnow()
+    sent_at = user.get("verification_sent_at")
+    if sent_at:
+        elapsed = (now - sent_at).total_seconds()
+        if elapsed < VERIFICATION_COOLDOWN_SECONDS:
+            wait = max(1, int(VERIFICATION_COOLDOWN_SECONDS - elapsed) + 1)
+            api_error(
+                429,
+                "VERIFICATION_COOLDOWN",
+                f"Please wait {wait} seconds before requesting another verification email.",
+            )
+    result = _send_verification(user, request)
+    if not email_delivery_ok(result):
+        log.error("Verification email resend failed for %s: %s", email, result.get("error"))
+        api_error(502, "EMAIL_DELIVERY_FAILED", _email_failure_message(email, "verification"))
+    db.users.update_one(
+        {"_id": user["_id"]}, {"$set": {"verification_sent_at": utcnow(), "updated_at": utcnow()}}
+    )
+    return {
+        "message": f"A new verification email has been sent to {email}. Check your inbox and spam folder.",
+        "email_delivered": True,
+        "email_status": result.get("status"),
+    }
 
 
 def _register_failed_login(user: dict[str, Any], now) -> None:
