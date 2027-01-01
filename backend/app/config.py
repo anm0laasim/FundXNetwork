@@ -19,14 +19,7 @@ def _is_local_url(url: str) -> bool:
 
 
 def _resolve_frontend_url() -> str:
-    configured = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
-    if configured and not _is_local_url(configured):
-        return configured
-    for key in ("PUBLIC_APP_URL", "VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
-        value = os.environ.get(key, "").strip().rstrip("/")
-        if value:
-            return value if value.startswith(("http://", "https://")) else f"https://{value}"
-    return configured or "http://localhost:3000"
+    return "https://fundxnetwork.vercel.app"
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -70,15 +63,13 @@ class Settings:
         self.resend_api_key: str = os.environ.get("RESEND_API_KEY", "").strip()
         self.resend_email_domain: str = os.environ.get("RESEND_EMAIL_DOMAIN", "").strip()
         self.email_from: str = os.environ.get("EMAIL_FROM", "").strip()
+        self.email_provider: str = os.environ.get("EMAIL_PROVIDER", "auto").strip().lower() or "auto"
+        self.gmail_smtp_user: str = os.environ.get("GMAIL_SMTP_USER", "").strip()
+        self.gmail_app_password: str = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "")
+        self.gmail_smtp_host: str = os.environ.get("GMAIL_SMTP_HOST", "smtp.gmail.com").strip()
+        self.gmail_smtp_port: int = _int("GMAIL_SMTP_PORT", 465)
         self.email_dev_mode: bool = _bool("EMAIL_DEV_MODE", False)
         self.support_email: str = os.environ.get("SUPPORT_EMAIL", "support.fundxnetwork@gmail.com").strip()
-        # Used only while the configured sender domain is not verified in Resend,
-        # because Resend rejects every message sent from an unverified domain.
-        # Resend's test address still delivers to the Resend account owner, so
-        # verification keeps working for that account until DNS is verified.
-        # Set EMAIL_FALLBACK_FROM=none to disable the fallback.
-        fallback_from = os.environ.get("EMAIL_FALLBACK_FROM", "FundX Network <onboarding@resend.dev>").strip()
-        self.email_fallback_from: str = "" if fallback_from.lower() in {"none", "off", "false"} else fallback_from
 
         self.upload_dir: str = os.environ.get("UPLOAD_DIR", str(BACKEND_DIR / "uploads"))
         self.max_upload_mb: int = _int("MAX_UPLOAD_MB", 5)
@@ -103,16 +94,21 @@ class Settings:
 
     @property
     def email_from_address(self) -> str:
+        if self.email_delivery_mode == "gmail_smtp" and self.gmail_smtp_user:
+            return f"FundX Network <{self.gmail_smtp_user}>"
         if self.email_from:
             return self.email_from
-        domain = self.resend_email_domain or "fundxnetwork.com"
-        return f"FundX Network <noreply@{domain}>"
+        return ""
 
     @property
     def email_delivery_mode(self) -> str:
         if self.email_dev_mode:
             return "dev_outbox"
-        return "resend" if self.resend_api_key else "unconfigured"
+        if self.email_provider == "gmail" or (self.email_provider == "auto" and self.gmail_smtp_user and self.gmail_app_password):
+            return "gmail_smtp"
+        if self.email_provider in {"auto", "resend"} and self.resend_api_key:
+            return "resend"
+        return "unconfigured"
 
 
 settings = Settings()

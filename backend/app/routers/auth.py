@@ -135,6 +135,17 @@ def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
         "created_at": now,
         "updated_at": now,
         "last_login_at": None,
+        "two_factor": {
+            "enabled": False,
+            "secret_enc": None,
+            "pending_secret_enc": None,
+            "recovery_code_hashes": [],
+        },
+        "failed_login_attempts": 0,
+        "first_failed_login_at": None,
+        "last_failed_login_at": None,
+        "locked_until": None,
+        "token_gen": 0,
     }
     try:
         db.users.insert_one(user)

@@ -218,6 +218,8 @@ def notification_public(n: dict[str, Any]) -> dict[str, Any]:
         "status": n.get("status", "unread"),
         "email_status": n.get("email_status"),
         "email_error": n.get("email_error"),
+        "email_provider": n.get("provider"),
+        "sender": n.get("sender"),
         "to": n.get("to"),
         "read_at": n.get("read_at"),
         "created_at": n.get("created_at"),

@@ -135,6 +135,13 @@ def test_registration_verification_and_duplicate(client, outbox, state):
     subjects = [m["subject"] for m in outbox if m["to"] == "ayesha@example.com"]
     assert "Welcome to FundX Network" in subjects
     assert "Verify your FundX Network email" in subjects
+    verification_html = next(
+        m["html"] for m in reversed(outbox)
+        if m["to"] == "ayesha@example.com" and "Verify your FundX Network email" in m["subject"]
+    )
+    assert "https://fundxnetwork.vercel.app" in verification_html
+    assert "localhost:3000" not in verification_html
+    assert "fundxnetwork.com" not in verification_html
 
     dup = new_client().post(
         "/api/auth/register",
@@ -174,6 +181,13 @@ def test_forgot_and_reset_password(outbox, state):
     anon = new_client()
     res = anon.post("/api/auth/forgot-password", json={"email": "ayesha@example.com"})
     assert res.status_code == 200
+    reset_html = next(
+        m["html"] for m in reversed(outbox)
+        if m["to"] == "ayesha@example.com" and "Reset your FundX Network password" in m["subject"]
+    )
+    assert "https://fundxnetwork.vercel.app" in reset_html
+    assert "localhost:3000" not in reset_html
+    assert "fundxnetwork.com" not in reset_html
     token = extract_token(outbox, "ayesha@example.com", "Reset your FundX Network password")
     res = anon.post(
         "/api/auth/reset-password",

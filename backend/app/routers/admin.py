@@ -1697,10 +1697,18 @@ def admin_email_status(request: Request) -> dict[str, Any]:
     require_admin(request)
     force = request.query_params.get("refresh") == "1"
     config = email_config_status()
-    domains = resend_domain_status(force=force)
+    domains = resend_domain_status(force=force) if config["mode"] == "resend" else {"available": False, "reason": None, "domains": []}
+    clients = {"realm": "client", "role": "user"}
     return {
         "config": config,
         "delivery": email_delivery_summary(),
+        "verification_stats": {
+            "accounts": db.users.count_documents(clients),
+            "verified": db.users.count_documents({**clients, "is_verified": True}),
+            "unverified": db.users.count_documents({**clients, "is_verified": {"$ne": True}}),
+            "verification_emails_accepted": db.notifications.count_documents({"type": "email", "category": "email_verification", "email_status": "sent"}),
+            "verification_emails_failed": db.notifications.count_documents({"type": "email", "category": "email_verification", "email_status": "failed"}),
+        },
         "domains": domains.get("domains", []),
         "provider_available": domains.get("available", False),
         "provider_reason": domains.get("reason"),

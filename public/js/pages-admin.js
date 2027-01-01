@@ -1390,7 +1390,7 @@ async function adminNotifications() {
   if (st && st.config) {
     const cfg = st.config;
     const modeLabel =
-      cfg.mode === "resend" ? "Resend API" : cfg.mode === "dev_outbox" ? "Development outbox (no real emails)" : "Not configured";
+      cfg.mode === "gmail_smtp" ? "Gmail SMTP" : cfg.mode === "resend" ? "Resend API" : cfg.mode === "dev_outbox" ? "Development outbox (no real emails)" : "Not configured";
     const senderDomain = cfg.sender_domain || "";
     const domains = st.domains || [];
     const delivery = st.delivery || null;
@@ -1401,17 +1401,15 @@ async function adminNotifications() {
     if (cfg.mode === "dev_outbox") {
       warning = `<div class="ms e" role="alert">Development outbox is active (EMAIL_DEV_MODE=true). Emails are only written to a local file and are never delivered. Set EMAIL_DEV_MODE=false on the backend to send real emails.</div>`;
     } else if (cfg.mode === "unconfigured") {
-      warning = `<div class="ms e" role="alert">RESEND_API_KEY is missing on the backend, so verification and reset emails cannot be sent.</div>`;
-    } else if (delivery && delivery.using_fallback) {
-      warning = `<div class="ms e" role="alert">The sender domain <b>${esc(senderDomain || "—")}</b> is not verified in Resend, so Resend rejects email from it. Mail is temporarily sent from <b>${esc(delivery.fallback_sender || "onboarding@resend.dev")}</b>, which only delivers to the Resend account owner's address. Add the DNS records below at your domain registrar, then click "Recheck status" to email every user.</div>`;
-    } else if (senderDomain === "resend.dev") {
-      warning = `<div class="ms e" role="alert">Emails are sent from the Resend test address (resend.dev), which can only deliver to the Resend account owner. Verify a domain and set EMAIL_FROM to an address on that domain to email real users.</div>`;
-    } else if (!st.provider_available) {
-      warning = `<div class="ms e" role="alert">Could not read domain status from Resend: ${esc(st.provider_reason || "unknown error")}</div>`;
-    } else if (!senderVerified) {
-      warning = `<div class="ms e" role="alert">The sender domain <b>${esc(senderDomain || "—")}</b> is not verified in Resend, so real emails are rejected. Add the DNS records below at your domain registrar, then click "Recheck status".</div>`;
-    } else {
-      warning = `<div class="ms s" role="status">Email delivery is active and the sender domain <b>${esc(senderDomain)}</b> is verified.</div>`;
+      warning = `<div class="ms e" role="alert">No eligible provider is configured. Gmail requires GMAIL_SMTP_USER and a Google App Password in GMAIL_APP_PASSWORD. Resend requires a verified sender domain; unverified senders are rejected.</div>`;
+    } else if (cfg.mode === "gmail_smtp" && !cfg.smtp_configured) {
+      warning = `<div class="ms e" role="alert">Gmail SMTP is selected but credentials are incomplete. Set GMAIL_SMTP_USER and GMAIL_APP_PASSWORD in the Vercel project environment.</div>`;
+    } else if (cfg.mode === "gmail_smtp") {
+      warning = `<div class="ms s" role="status">Gmail SMTP is configured. Provider acceptance is recorded; check the failed email log for any SMTP rejection.</div>`;
+    } else if (cfg.mode === "resend" && !senderVerified) {
+      warning = `<div class="ms e" role="alert">The configured Resend sender domain is not confirmed as verified. Sending is blocked rather than using Resend's owner-only test address. Use Gmail SMTP or verify a sender domain.</div>`;
+    } else if (cfg.mode === "resend") {
+      warning = `<div class="ms s" role="status">Resend reports the configured sender domain as verified.</div>`;
     }
     const domainRows = domains.map((dm) => [
       `<b>${esc(dm.name)}</b>`,
@@ -1430,27 +1428,28 @@ async function adminNotifications() {
         <div class="sp"><div><h3 style="margin:0">Email delivery</h3><p class="m" style="margin:2px 0 0">Configuration, Resend domain verification and delivery status.</p></div><button class="btn o s" onclick="refreshEmailStatus(this)">Recheck status</button></div>
         <dl class="kv" style="margin-top:12px">
           <dt>Delivery mode</dt><dd>${esc(modeLabel)}</dd>
-          <dt>Sender</dt><dd>${esc(cfg.from_address || "—")}</dd>
-          <dt>Sender in use</dt><dd>${esc(effectiveSender)}</dd>
-          <dt>API key</dt><dd>${bd(cfg.api_key_configured ? "connected" : "failed")}</dd>
-          <dt>Link base URL</dt><dd>${esc(cfg.frontend_url || "—")}</dd>
+          <dt>Sender in use</dt><dd>${esc(effectiveSender || "Not set")}</dd>
+          <dt>Provider ready</dt><dd>${bd(delivery && delivery.available ? "Ready" : "Not ready")}</dd>
+          ${cfg.mode === "resend" ? `<dt>Resend API key</dt><dd>${bd(cfg.api_key_configured ? "Connected" : "Missing")}</dd>` : cfg.mode === "gmail_smtp" ? `<dt>Gmail SMTP credentials</dt><dd>${bd(cfg.smtp_configured ? "Configured" : "Missing")}</dd>` : ""}
+          <dt>Verification/reset link origin</dt><dd>${esc(cfg.frontend_url || "—")}</dd>
           <dt>Support email</dt><dd>${esc(cfg.support_email || "—")}</dd>
         </dl>
         ${warning}
-        ${domainRows.length ? `<div style="margin-top:12px">${Tb(["Domain", "Status", "Required DNS records"], domainRows, "No domains found in Resend.")}</div>` : ""}
+        ${cfg.mode === "resend" && domainRows.length ? `<div style="margin-top:12px">${Tb(["Domain", "Status", "Required DNS records"], domainRows, "No domains found in Resend.")}</div>` : ""}
+        <div style="margin-top:14px"><h4>Email verification</h4>${Tb(["Client accounts", "Verified", "Unverified", "Verification accepted", "Verification failed"], [[st.verification_stats?.accounts || 0, st.verification_stats?.verified || 0, st.verification_stats?.unverified || 0, st.verification_stats?.verification_emails_accepted || 0, st.verification_stats?.verification_emails_failed || 0]], "No verification activity yet.")}</div>
       </div>`;
   }
   return `
     ${pageHead("Notifications", "Email delivery tracking for all system notifications.", `<button class="btn o" onclick="route()">Refresh</button>`)}
     ${emailPanel}
     <div class="g3" style="margin-bottom:12px">
-      <div class="card stat"><b>${c.sent || 0}</b><small>Accepted by Resend</small></div>
+      <div class="card stat"><b>${c.sent || 0}</b><small>Accepted by email provider (not inbox confirmation)</small></div>
       <div class="card stat"><b>${c.logged || 0}</b><small>Logged (dev outbox)</small></div>
       <div class="card stat"><b>${c.failed || 0}</b><small>Failed</small></div>
     </div>
     ${Tb(
-      ["Date", "Recipient", "Category", "Subject", "Delivery", "Error"],
-      (d.items || []).map((n) => [dtt(n.created_at), esc(n.to || "—"), esc(cols[n.category] || cap(n.category)), `<b>${esc(n.title)}</b>`, bd(n.email_status || "pending"), esc(n.email_error || "—")]),
+      ["Date", "Recipient", "Category", "Subject", "Provider / sender", "Delivery", "Exact provider error"],
+      (d.items || []).map((n) => [dtt(n.created_at), esc(n.to || "—"), esc(cols[n.category] || cap(n.category)), `<b>${esc(n.title)}</b>`, `${esc(n.email_provider || "—")}<div class="m">${esc(n.sender || "")}</div>`, bd(n.email_status || "pending"), esc(n.email_error || "—")]),
       "No notifications sent yet.",
     )}`;
 }
