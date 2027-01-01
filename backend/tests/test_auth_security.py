@@ -86,13 +86,26 @@ def login_with_2fa(browser: TestClient, email: str, password: str = CLIENT_PASSW
 # ---------------------------------------------------------------------------
 
 
-def test_production_cors_rejects_localhost_and_wildcards(monkeypatch):
+def test_production_cors_keeps_exact_website_origin_and_rejects_wildcards(monkeypatch):
     from app.config import Settings
 
     monkeypatch.setenv("VERCEL_ENV", "production")
-    monkeypatch.setenv("CORS_ORIGINS", "https://fundxnetwork.vercel.app,http://localhost:3000,*")
+    monkeypatch.setenv("CORS_ORIGINS", "https://preview.example,http://localhost:3000,*")
+    monkeypatch.setenv("ADMIN_EMAIL", "someone-else@example.com")
     production_settings = Settings()
-    assert production_settings.cors_origins == ["https://fundxnetwork.vercel.app"]
+    assert production_settings.cors_origins == ["https://preview.example", "https://fundxnetwork.vercel.app"]
+    assert "*" not in production_settings.cors_origins
+    assert production_settings.admin_email == "anmolaasim98@gmail.com"
+
+
+def test_production_website_origin_can_submit_auth_request(client):
+    response = new_client().post(
+        "/api/auth/login",
+        headers={"Origin": "https://fundxnetwork.vercel.app"},
+        json={"email": "nonexistent-owner-probe@example.com", "password": "incorrect", "area": "admin"},
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "INVALID_CREDENTIALS"
 
 
 def test_production_openapi_and_docs_are_not_registered(monkeypatch):

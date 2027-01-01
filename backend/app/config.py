@@ -54,9 +54,12 @@ class Settings:
         default_origins = self.frontend_url
         if self.environment != "production":
             default_origins += ",http://localhost:3000,http://127.0.0.1:3000"
+        configured_origins = os.environ.get("CORS_ORIGINS", default_origins).split(",")
+        if self.environment == "production":
+            configured_origins.append(self.frontend_url)
         self.cors_origins: list[str] = []
-        for origin in os.environ.get("CORS_ORIGINS", default_origins).split(","):
-            origin = origin.strip().rstrip("/")
+        for origin in configured_origins:
+            origin = origin.strip().rstrip("/").lower()
             if origin == "*":
                 continue
             parsed = urlparse(origin)
@@ -94,7 +97,8 @@ class Settings:
         self.blob_token: str = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
         self.storage_backend: str = os.environ.get("STORAGE_BACKEND", "auto").strip().lower() or "auto"
 
-        self.admin_email: str = os.environ.get("ADMIN_EMAIL", "admin@fundxnetwork.com").strip().lower()
+        configured_admin_email = os.environ.get("ADMIN_EMAIL", "anmolaasim98@gmail.com").strip().lower()
+        self.admin_email: str = "anmolaasim98@gmail.com" if self.environment == "production" else configured_admin_email
         self.admin_password: str = os.environ.get("ADMIN_PASSWORD", "").strip()
         self.admin_name: str = os.environ.get("ADMIN_NAME", "FundX Admin").strip()
 
