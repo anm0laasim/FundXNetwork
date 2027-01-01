@@ -159,8 +159,12 @@ def test_registration_verification_and_duplicate(client, outbox, state):
     token = extract_token(outbox, "ayesha@example.com", "Verify your FundX Network email")
     res = probe.post("/api/auth/verify-email", json={"token": token})
     assert res.status_code == 200
-    # Token cannot be reused.
-    assert probe.post("/api/auth/verify-email", json={"token": token}).status_code == 400
+    # Refreshing a successful verification link is safe and does not undo verification.
+    replay = probe.post("/api/auth/verify-email", json={"token": token})
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["message"] == "Email already verified. You can now sign in."
+    invalid = probe.post("/api/auth/verify-email", json={"token": "x" * 32})
+    assert invalid.status_code == 400
 
     res = login(probe, "ayesha@example.com", USER_PASSWORD)
     assert res.status_code == 200, res.text

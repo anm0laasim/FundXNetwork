@@ -424,6 +424,19 @@ def consume_email_token(raw: str, kind: str) -> dict[str, Any] | None:
     )
 
 
+def find_used_email_token(raw: str, kind: str) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    return db.email_tokens.find_one(
+        {
+            "token_hash": _hash_token(raw),
+            "kind": kind,
+            "used_at": {"$exists": True, "$ne": None},
+            "expires_at": {"$gt": utcnow()},
+        }
+    )
+
+
 # ------------------------------------------------------------------ request auth
 
 
