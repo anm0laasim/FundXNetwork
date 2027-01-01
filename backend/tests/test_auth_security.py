@@ -93,7 +93,11 @@ def test_production_cors_keeps_exact_website_origin_and_rejects_wildcards(monkey
     monkeypatch.setenv("CORS_ORIGINS", "https://preview.example,http://localhost:3000,*")
     monkeypatch.setenv("ADMIN_EMAIL", "someone-else@example.com")
     production_settings = Settings()
-    assert production_settings.cors_origins == ["https://preview.example", "https://fundxnetwork.vercel.app"]
+    assert production_settings.cors_origins == [
+        "https://preview.example",
+        "https://fundxnetwork.vercel.app",
+        "https://fundxnetwork.com",
+    ]
     assert "*" not in production_settings.cors_origins
     assert production_settings.admin_email == "anmolaasim98@gmail.com"
 

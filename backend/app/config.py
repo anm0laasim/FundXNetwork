@@ -56,7 +56,7 @@ class Settings:
             default_origins += ",http://localhost:3000,http://127.0.0.1:3000"
         configured_origins = os.environ.get("CORS_ORIGINS", default_origins).split(",")
         if self.environment == "production":
-            configured_origins.append(self.frontend_url)
+            configured_origins.extend((self.frontend_url, "https://fundxnetwork.com"))
         self.cors_origins: list[str] = []
         for origin in configured_origins:
             origin = origin.strip().rstrip("/").lower()
