@@ -115,7 +115,7 @@ async function renderAdmin(route) {
     return go(`admin-login?next=${encodeURIComponent(route)}`);
   }
   if (!isAdmin()) {
-    T("Administrator access is required.", "e");
+    T("Super Admin access is required.", "e");
     return go(`admin-login?next=${encodeURIComponent(route)}`);
   }
   if (ADMIN_ONLY_PAGES.includes(route) && !isOwner()) {

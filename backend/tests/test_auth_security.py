@@ -82,8 +82,108 @@ def login_with_2fa(browser: TestClient, email: str, password: str = CLIENT_PASSW
 
 
 # ---------------------------------------------------------------------------
+# Production documentation access
+# ---------------------------------------------------------------------------
+
+
+def test_production_cors_rejects_localhost_and_wildcards(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("CORS_ORIGINS", "https://fundxnetwork.vercel.app,http://localhost:3000,*")
+    production_settings = Settings()
+    assert production_settings.cors_origins == ["https://fundxnetwork.vercel.app"]
+
+
+def test_production_openapi_and_docs_are_not_registered(monkeypatch):
+    from app.config import settings
+    from app.main import create_app
+
+    monkeypatch.setattr(settings, "environment", "production")
+    production_app = create_app()
+    browser = TestClient(production_app)
+    assert browser.get("/api/docs").status_code == 404
+    assert browser.get("/api/openapi.json").status_code == 404
+
+
+def test_untrusted_origin_cannot_submit_api_mutation(client):
+    response = new_client().post("/api/auth/logout", headers={"Origin": "https://attacker.example"})
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "ORIGIN_NOT_ALLOWED"
+
+
+def test_shared_rate_limit_counter_increments_atomically(client):
+    from datetime import datetime, timedelta, timezone
+
+    from app.rate_limit import RateLimitMiddleware
+    from app.db import db
+
+    key = "rate-limit-test-counter"
+    db.rate_limits.delete_one({"_id": key})
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    assert RateLimitMiddleware._increment(key, expires_at) == 1
+    assert RateLimitMiddleware._increment(key, expires_at) == 2
+    db.rate_limits.delete_one({"_id": key})
+
+
+# ---------------------------------------------------------------------------
 # Area separation
 # ---------------------------------------------------------------------------
+
+
+def test_client_payment_lookup_is_owner_scoped(client, outbox):
+    from app.db import db
+
+    first = register_client(outbox, "payment-owner@example.com")
+    second = register_client(outbox, "payment-other@example.com")
+    assert do_login(first, "payment-owner@example.com", CLIENT_PASSWORD).status_code == 200
+    assert do_login(second, "payment-other@example.com", CLIENT_PASSWORD).status_code == 200
+    payment = db.payments.insert_one(
+        {
+            "user_id": client_account("payment-owner@example.com")["_id"],
+            "reference": "FX-OWNER-SCOPE-TEST",
+            "status": "pending",
+            "amount": 10,
+            "proof": None,
+        }
+    )
+    payment_id = str(payment.inserted_id)
+    assert first.get(f"/api/payments/{payment_id}").status_code == 200
+    assert second.get(f"/api/payments/{payment_id}").status_code == 404
+    db.payments.delete_one({"_id": payment.inserted_id})
+
+
+def test_regular_admin_cannot_access_panel_or_escalate_privileges(client):
+    from app.db import db
+    from app.security import hash_password
+    from app.utils import utcnow
+
+    email = "restricted-admin@example.com"
+    now = utcnow()
+    result = db.users.insert_one(
+        {
+            "full_name": "Restricted Admin",
+            "email": email,
+            "password_hash": hash_password("RestrictedPass-2026"),
+            "discord_username": "",
+            "role": "admin",
+            "realm": "admin",
+            "is_verified": True,
+            "verified_at": now,
+            "status": "active",
+            "created_at": now,
+            "updated_at": now,
+            "last_login_at": None,
+        }
+    )
+    browser = new_client()
+    login_result = do_login(browser, email, "RestrictedPass-2026", "admin")
+    assert login_result.status_code == 200, login_result.text
+    assert login_result.json()["user"]["role"] == "admin"
+    assert browser.get("/api/admin/overview").status_code == 403
+    attempt = browser.patch(f"/api/admin/users/{result.inserted_id}", json={"status": "active", "role": "owner"})
+    assert attempt.status_code == 403
+    assert db.users.find_one({"_id": result.inserted_id})["role"] == "admin"
 
 
 def test_same_email_can_hold_separate_admin_and_client_accounts(client, outbox):
@@ -119,7 +219,7 @@ def test_same_email_can_hold_separate_admin_and_client_accounts(client, outbox):
     assert admin_login.status_code == 200, admin_login.text
     assert admin_login.json()["area"] == "admin"
     assert admin_login.json()["user"]["realm"] == "admin"
-    assert admin_login.json()["user"]["role"] == "admin"
+    assert admin_login.json()["user"]["role"] == "owner"
     assert browser.get("/api/admin/overview").status_code == 200
 
     # The client session is untouched by the admin sign-in.

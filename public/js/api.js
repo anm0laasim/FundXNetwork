@@ -66,7 +66,7 @@ let AUTH_NOTICE = "";
 let SITE = null;
 let SITE_AT = 0;
 
-const ADMIN_ROLES = ["admin", "owner"];
+const ADMIN_ROLES = ["owner"];
 const isAdminRole = (role) => ADMIN_ROLES.includes(role);
 const isAdmin = () => !!ADMIN_ME && isAdminRole(ADMIN_ME.role);
 const isOwner = () => !!ADMIN_ME && ADMIN_ME.role === "owner";

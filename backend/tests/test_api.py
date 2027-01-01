@@ -95,9 +95,14 @@ def test_health(client):
 
 
 def test_public_content_and_packages(client):
+    from app.db import db
+
+    db.settings.update_one({"_id": "private_internal"}, {"$set": {"value": "do-not-expose"}}, upsert=True)
     site = client.get("/api/public/site").json()
     assert site["settings"]["site_title"] == "FundX Network"
+    assert "private_internal" not in site["settings"]
     assert site["stats"]["members"] == 0
+    db.settings.delete_one({"_id": "private_internal"})
 
     packages = client.get("/api/packages").json()["items"]
     assert [p["package"]["name"] for p in packages] == ["Starter", "Growth", "Elite"]
@@ -259,7 +264,7 @@ def test_admin_login_and_overview(client, state):
     admin = new_client()
     res = login(admin, ADMIN_EMAIL, ADMIN_PASSWORD, area="admin")
     assert res.status_code == 200, res.text
-    assert res.json()["user"]["role"] == "admin"
+    assert res.json()["user"]["role"] == "owner"
     state["admin"] = admin
 
     overview = admin.get("/api/admin/overview").json()
@@ -853,9 +858,11 @@ def _seed_owner():
     )
 
 
-def test_owner_role_and_admin_account_management(client, outbox, state):
+def test_owner_role_and_admin_account_management(client, outbox, state, monkeypatch):
+    from app.config import settings
     from app.db import db
 
+    monkeypatch.setattr(settings, "admin_email", OWNER_EMAIL)
     _seed_owner()
     owner = new_client()
     res = login(owner, OWNER_EMAIL, OWNER_PASSWORD, area="admin")
@@ -903,12 +910,12 @@ def test_owner_role_and_admin_account_management(client, outbox, state):
         == 422
     )
 
-    # The new administrator can sign in and use the admin panel, but cannot manage admins.
+    # A regular administrator can sign in but cannot access the owner-only panel.
     new_admin = new_client()
     login_res = login(new_admin, "support-admin@example.com", "SupportPass-2026", area="admin")
     assert login_res.status_code == 200, login_res.text
     assert login_res.json()["user"]["role"] == "admin"
-    assert new_admin.get("/api/admin/overview").status_code == 200
+    assert new_admin.get("/api/admin/overview").status_code == 403
     assert new_admin.get("/api/admin/owner/admins").status_code == 403
 
     # Owner can suspend and remove the administrator, but not the owner account itself.

@@ -1,13 +1,18 @@
+import asyncio
+import hashlib
+import math
 import re
-import threading
 import time
-from collections import defaultdict, deque
+from datetime import datetime, timezone
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .config import settings
+from .db import db
 
 # (pattern, max_requests, window_seconds)
 RULES: list[tuple[re.Pattern[str], int, int]] = [
@@ -23,20 +28,28 @@ RULES: list[tuple[re.Pattern[str], int, int]] = [
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app) -> None:
-        super().__init__(app)
-        self._hits: dict[tuple[str, int], deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
-        self._last_prune = time.monotonic()
+    @staticmethod
+    def _client_ip(request: Request) -> str:
+        # Vercel supplies x-real-ip from the edge. Never key limits from the
+        # first x-forwarded-for value, which clients can spoof.
+        raw = request.headers.get("x-real-ip", "").strip()
+        if raw:
+            return raw[:100]
+        return request.client.host if request.client else "unknown"
 
-    def _prune(self, now: float) -> None:
-        if now - self._last_prune < 60:
-            return
-        self._last_prune = now
-        with self._lock:
-            stale = [key for key, q in self._hits.items() if not q or now - q[-1] > 600]
-            for key in stale:
-                self._hits.pop(key, None)
+    @staticmethod
+    def _increment(key: str, expires_at: datetime) -> int:
+        try:
+            document = db.rate_limits.find_one_and_update(
+                {"_id": key},
+                {"$inc": {"count": 1}, "$setOnInsert": {"expires_at": expires_at}},
+                upsert=True,
+                return_document=ReturnDocument.AFTER,
+            )
+        except DuplicateKeyError:
+            db.rate_limits.update_one({"_id": key}, {"$inc": {"count": 1}})
+            document = db.rate_limits.find_one({"_id": key}, {"count": 1})
+        return int((document or {}).get("count", 0))
 
     async def dispatch(self, request: Request, call_next):
         if not settings.rate_limit_enabled or request.method == "OPTIONS":
@@ -52,22 +65,18 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 rule_index, limit, window = idx, max_req, seconds
                 break
 
-        ip = (request.headers.get("x-forwarded-for", "") or "").split(",")[0].strip()
-        if not ip:
-            ip = request.client.host if request.client else "unknown"
-        key = (ip, rule_index)
-        now = time.monotonic()
-        self._prune(now)
-        with self._lock:
-            hits = self._hits[key]
-            while hits and now - hits[0] > window:
-                hits.popleft()
-            if len(hits) >= limit:
-                retry_after = max(1, int(window - (now - hits[0])))
-                return JSONResponse(
-                    status_code=429,
-                    content={"detail": {"code": "RATE_LIMITED", "message": "Too many requests. Please wait a moment and try again.", "fields": {}}},
-                    headers={"Retry-After": str(retry_after)},
-                )
-            hits.append(now)
+        now = time.time()
+        bucket = math.floor(now / window)
+        ip = self._client_ip(request)
+        digest = hashlib.sha256(f"{settings.jwt_secret}:{ip}:{rule_index}:{bucket}".encode()).hexdigest()
+        bucket_ends_at = (bucket + 1) * window
+        expires_at = datetime.fromtimestamp(bucket_ends_at + 60, tz=timezone.utc)
+        count = await asyncio.to_thread(self._increment, digest, expires_at)
+        if count > limit:
+            retry_after = max(1, math.ceil(bucket_ends_at - now))
+            return JSONResponse(
+                status_code=429,
+                content={"detail": {"code": "RATE_LIMITED", "message": "Too many requests. Please wait a moment and try again.", "fields": {}}},
+                headers={"Retry-After": str(retry_after)},
+            )
         return await call_next(request)
