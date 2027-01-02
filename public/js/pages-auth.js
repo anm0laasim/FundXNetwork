@@ -46,7 +46,6 @@ async function pageLogin() {
         <div class="ms${notice ? " e" : ""}" role="alert">${esc(notice)}</div>
         <button type="button" class="btn o" id="resendBtn" style="display:none;margin-top:8px;width:100%" onclick="resendLoginVerification(this)">Resend verification email</button>
         <p class="m" style="margin-top:14px"><a href="#forgot-password">Forgot password?</a> &middot; <a href="#register">Create a client account</a></p>
-        <p class="m" style="margin-top:8px">Website owner or administrator? <a href="#admin-login">Sign in to the Admin Panel</a>.</p>
       </form>`,
     ),
   );
@@ -95,13 +94,13 @@ async function submitLogin(ev) {
 async function pageAdminLogin() {
   setTitle("Admin Panel Login");
   await loadSite().catch(() => null);
-  if (isAdmin()) return go("admin-dashboard");
+  if (isOwner()) return go("admin-dashboard");
   const notice = AUTH_NOTICE;
   AUTH_NOTICE = "";
   render(
     authCard(
       "Admin Panel login",
-      "Administrator access for FundX Network staff only.",
+      "Owner access for the authorized FundX Network account only.",
       `<form id="adminLoginForm" onsubmit="submitAdminLogin(event)" novalidate>
         <label for="alEmail">Admin email</label><input id="alEmail" name="email" type="email" autocomplete="email" required><em data-f="email"></em>
         <label for="alPw">Password</label>
@@ -159,6 +158,12 @@ function completeAreaSignIn(area, res) {
   AUTH_NOTICE = "";
   applySessionMeta(res, target);
   pendingVerifyEmail = "";
+  if (target === "admin" && !isOwner()) {
+    api("/api/auth/logout?area=admin", { method: "POST", area: "admin" }).catch(() => null);
+    resetSessionState("admin");
+    AUTH_NOTICE = "Only the FundX Network owner account can access the Admin Panel.";
+    return go("admin-login");
+  }
   T(target === "admin" ? "Signed in to the Admin Panel." : "Signed in successfully.");
   const fallback = target === "admin" ? "admin-dashboard" : "client-dashboard";
   const next = parseHash().params.get("next") || "";
@@ -244,8 +249,7 @@ async function pageRegister() {
     authCard(
       "Create your account",
       "Join FundX Network and start exploring participation packages.",
-      `<p class="m" style="margin-top:0">This form creates a customer account only. Administrator accounts are created exclusively by the FundX Network owner from the Admin Panel.</p>
-      <form id="regForm" onsubmit="submitRegister(event)" novalidate>
+      `<form id="regForm" onsubmit="submitRegister(event)" novalidate>
         <label for="rName">Full name</label><input id="rName" name="full_name" autocomplete="name" required><em data-f="full_name"></em>
         <label for="rEmail">Email</label><input id="rEmail" name="email" type="email" autocomplete="email" required><em data-f="email"></em>
         <label for="rDiscord">Discord username (optional)</label><input id="rDiscord" name="discord_username" autocomplete="off" placeholder="username"><em data-f="discord_username"></em>

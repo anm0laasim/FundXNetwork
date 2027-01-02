@@ -23,12 +23,16 @@ async function dash(force = false) {
 
 function clientShell(active, content) {
   const links = CL.map(([id, label]) => `<a href="#${id}" class="${id === active ? "on" : ""}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`).join("");
+  const ownerEmail = (ADMIN_ME && ADMIN_ME.email || "").trim().toLowerCase();
+  const clientEmail = (ME && ME.email || "").trim().toLowerCase();
+  const showAdminPanel = !!ownerEmail && ownerEmail === clientEmail && isOwner();
   return `<div class="lay">
     <aside class="sb" aria-label="Client navigation">
       <a href="#home" aria-label="FundX Network home"><img class="logo" src="${LOGO}" alt="FundX Network" style="height:36px;margin-bottom:6px"></a>
       <div class="m" style="font-size:12px;margin:0 0 8px 4px">Client Area</div>
       ${links}
       <div style="margin-top:14px;border-top:1px solid var(--ln);padding-top:10px">
+        ${showAdminPanel ? '<a href="#admin-dashboard">Open Admin Panel</a>' : ""}
         <a href="#home">Back to website</a>
         <button class="link" style="padding:8px 10px;font-size:14px" onclick="signOut('client')">Sign out</button>
       </div>

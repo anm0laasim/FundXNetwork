@@ -114,8 +114,9 @@ async function renderAdmin(route) {
     T(AUTH_NOTICE, "e");
     return go(`admin-login?next=${encodeURIComponent(route)}`);
   }
-  if (!isAdmin()) {
-    T("Super Admin access is required.", "e");
+  if (!isOwner()) {
+    AUTH_NOTICE = "Only the FundX Network owner account can access the Admin Panel.";
+    T(AUTH_NOTICE, "e");
     return go(`admin-login?next=${encodeURIComponent(route)}`);
   }
   if (ADMIN_ONLY_PAGES.includes(route) && !isOwner()) {
@@ -144,8 +145,9 @@ async function renderAdmin(route) {
     }
     if (err.status === 403) {
       await loadMe();
-      if (!isAdmin()) {
-        T(err.message || "Administrator access is required.", "e");
+      if (!isOwner()) {
+        AUTH_NOTICE = err.message || "Only the FundX Network owner account can access the Admin Panel.";
+        T(AUTH_NOTICE, "e");
         return go(`admin-login?next=${encodeURIComponent(route)}`);
       }
       T(err.message || "You don't have permission to do that.", "e");
