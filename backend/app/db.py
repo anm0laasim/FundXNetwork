@@ -79,6 +79,7 @@ def ensure_indexes() -> None:
     db.email_tokens.create_index("token_hash", unique=True)
     db.email_tokens.create_index("user_id")
     db.email_tokens.create_index("expires_at", expireAfterSeconds=0)
+    db.rate_limits.create_index("expires_at", expireAfterSeconds=0)
 
     db.two_factor_challenges.create_index("token_hash", unique=True)
     db.two_factor_challenges.create_index("user_id")
@@ -223,8 +224,11 @@ def _seed_admin() -> None:
     email = settings.admin_email.lower()
     existing = db.users.find_one({"email": email, "realm": "admin"})
     if existing:
-        if existing.get("role") not in ("admin", "owner"):
-            db.users.update_one({"_id": existing["_id"]}, {"$set": {"role": "admin", "updated_at": utcnow()}})
+        if existing.get("role") != "owner" or existing.get("realm") != "admin":
+            db.users.update_one(
+                {"_id": existing["_id"]},
+                {"$set": {"role": "owner", "realm": "admin", "updated_at": utcnow()}},
+            )
         return
     if not settings.admin_password:
         log.warning("ADMIN_PASSWORD is not set; skipping admin bootstrap.")
@@ -239,7 +243,7 @@ def _seed_admin() -> None:
             "email": email,
             "password_hash": hash_password(settings.admin_password),
             "discord_username": "",
-            "role": "admin",
+            "role": "owner",
             "realm": "admin",
             "is_verified": True,
             "verified_at": now,
@@ -341,7 +345,7 @@ def _seed_giveaways() -> None:
     )
 
 
-BOOTSTRAP_VERSION = "3"
+BOOTSTRAP_VERSION = "4"
 
 
 def bootstrap() -> None:

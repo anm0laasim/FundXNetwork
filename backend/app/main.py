@@ -30,13 +30,14 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    production = settings.environment == "production"
     app = FastAPI(
         title="FundX Network API",
         version="1.0.0",
         description="Backend API for the FundX Network participation platform.",
-        docs_url="/api/docs",
+        docs_url=None if production else "/api/docs",
         redoc_url=None,
-        openapi_url="/api/openapi.json",
+        openapi_url=None if production else "/api/openapi.json",
         lifespan=lifespan,
     )
 
@@ -45,9 +46,25 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     )
+
+    @app.middleware("http")
+    async def api_security_headers(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
+            if origin.rstrip("/") not in settings.cors_origins:
+                return _error(403, "ORIGIN_NOT_ALLOWED", "This request origin is not allowed.")
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+            if settings.environment == "production":
+                response.headers["Strict-Transport-Security"] = "max-age=63072000"
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:

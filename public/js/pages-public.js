@@ -113,14 +113,10 @@ function navBar(site) {
     .join("");
   const authBtn = ME
     ? `<a class="fx-btn fx-btn--ghost fx-btn--sm fx-nav-login" href="#client-dashboard">Dashboard</a>`
-    : isAdmin()
-      ? `<a class="fx-btn fx-btn--ghost fx-btn--sm fx-nav-login" href="#admin-dashboard">Admin Panel</a>`
-      : `<a class="fx-btn fx-btn--ghost fx-btn--sm fx-nav-login" href="#login">Log in</a>`;
+    : `<a class="fx-btn fx-btn--ghost fx-btn--sm fx-nav-login" href="#login">Log in</a>`;
   const drawerAuth = ME
-    ? `<a class="fx-btn fx-btn--soft" href="#client-dashboard" onclick="closeMenu()">Your dashboard</a>${isAdmin() ? `<a class="fx-btn fx-btn--soft" href="#admin-dashboard" onclick="closeMenu()">Admin Panel</a>` : ""}<button class="fx-btn fx-btn--ghost" type="button" onclick="closeMenu();signOut('client')">Sign out of Client Area</button>`
-    : isAdmin()
-      ? `<a class="fx-btn fx-btn--soft" href="#admin-dashboard" onclick="closeMenu()">Open Admin Panel</a><button class="fx-btn fx-btn--ghost" type="button" onclick="closeMenu();signOut('admin')">Sign out of Admin Panel</button>`
-      : `<a class="fx-btn fx-btn--primary" href="#register" onclick="closeMenu()">Get started</a><a class="fx-btn fx-btn--ghost" href="#login" onclick="closeMenu()">Log in</a>`;
+    ? `<a class="fx-btn fx-btn--soft" href="#client-dashboard" onclick="closeMenu()">Your dashboard</a><button class="fx-btn fx-btn--ghost" type="button" onclick="closeMenu();signOut('client')">Sign out of Client Area</button>`
+    : `<a class="fx-btn fx-btn--primary" href="#register" onclick="closeMenu()">Get started</a><a class="fx-btn fx-btn--ghost" href="#login" onclick="closeMenu()">Log in</a>`;
   const drawerLinks = PUB.map(
     ([id, label]) => `<a href="#${id}"${active === id ? ' aria-current="page"' : ""} onclick="closeMenu()">${label}</a>`,
   ).join("");
@@ -227,7 +223,6 @@ function footBar(site) {
           <a href="#rules">Participation Rules</a>
           <a href="#contact">Support</a>
           <a href="mailto:${esc(support)}">${esc(support)}</a>
-          <a href="#${isAdmin() ? "admin-dashboard" : "admin-login"}">Admin Panel</a>
         </div>
       </div>
       <div class="fx-footer-bottom">
@@ -931,7 +926,7 @@ async function pagePartnerFirms() {
         </ul>
         <div class="ch">
           <a class="btn o" href="#contact">Contact support</a>
-          <a class="btn" href="${isAdmin() ? "#admin-partner-firms" : ME ? "#client-dashboard" : "#register"}">${isAdmin() ? "Manage partner firms" : ME ? "Go to your dashboard" : "Join FundX Network"}</a>
+          <a class="btn" href="${ME ? "#client-dashboard" : "#register"}">${ME ? "Go to your dashboard" : "Join FundX Network"}</a>
         </div>
       </div>`,
     ),

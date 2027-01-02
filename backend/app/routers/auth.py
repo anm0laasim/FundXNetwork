@@ -18,6 +18,7 @@ from ..security import (
     consume_email_token,
     create_2fa_challenge,
     create_email_token,
+    find_used_email_token,
     get_current_user,
     hash_password,
     issue_session,
@@ -193,6 +194,19 @@ def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
 def _verify_email_token(token: str) -> dict[str, Any]:
     token_doc = consume_email_token(token, "verification")
     if not token_doc:
+        used_token = find_used_email_token(token, "verification")
+        user = None
+        if used_token:
+            user = db.users.find_one(
+                {
+                    "_id": used_token["user_id"],
+                    "realm": REALM_CLIENT,
+                    "status": "active",
+                    "is_verified": True,
+                }
+            )
+        if user:
+            return {"message": "Email already verified. You can now sign in."}
         api_error(400, "INVALID_TOKEN", "This verification link is invalid or has expired. Request a new one.")
     user = db.users.find_one({"_id": token_doc["user_id"]})
     if not user:

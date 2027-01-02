@@ -6,7 +6,17 @@ from pydantic import BaseModel, EmailStr, Field
 
 from ..db import db
 from ..email_service import notify_admins, send_email
-from ..security import REALM_ADMIN, REALM_CLIENT, get_current_user, is_admin, optional_user, try_get_current_user, user_public
+from ..security import (
+    REALM_ADMIN,
+    REALM_CLIENT,
+    get_current_user,
+    is_admin,
+    is_owner,
+    optional_user,
+    require_owner,
+    try_get_current_user,
+    user_public,
+)
 from ..serializers import (
     cycle_public,
     giveaway_public,
@@ -44,7 +54,19 @@ def get_package(package_id: str) -> dict[str, Any]:
 
 @router.get("/public/site")
 def public_site() -> dict[str, Any]:
-    settings_docs = {doc["_id"]: doc.get("value", "") for doc in db.settings.find({})}
+    public_setting_keys = {
+        "site_title",
+        "support_email",
+        "discord_url",
+        "announcement",
+        "homepage_hero_title",
+        "footer_note",
+        "support_hours",
+    }
+    settings_docs = {
+        doc["_id"]: doc.get("value", "")
+        for doc in db.settings.find({"_id": {"$in": sorted(public_setting_keys)}})
+    }
     verified_users = list(
         db.users.find({"role": "user", "is_verified": True, "status": "active"}, {"country": 1})
     )
@@ -262,6 +284,8 @@ def contact(payload: ContactIn) -> dict[str, Any]:
 def get_proof(payment_id: str, request: Request) -> Response:
     admin = try_get_current_user(request, REALM_ADMIN)
     if admin and is_admin(admin):
+        if not is_owner(admin):
+            require_owner(request)
         user = admin
     else:
         user = get_current_user(request, REALM_CLIENT)

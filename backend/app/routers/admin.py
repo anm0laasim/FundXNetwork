@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Any
 
 from bson import ObjectId
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
 
@@ -40,7 +40,7 @@ from ..services import (
 )
 from ..utils import api_error, clean_str, csv_safe, parse_dt, parse_oid, serialize, utcnow
 
-router = APIRouter(prefix="/admin", tags=["admin"])
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_owner)])
 
 CONTENT_KINDS: dict[str, dict[str, Any]] = {
     "faqs": {

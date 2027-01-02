@@ -94,7 +94,12 @@ def is_admin(user: dict[str, Any] | None) -> bool:
 
 
 def is_owner(user: dict[str, Any] | None) -> bool:
-    return bool(user) and realm_of(user) == REALM_ADMIN and user.get("role") == ROLE_OWNER
+    return (
+        bool(user)
+        and realm_of(user) == REALM_ADMIN
+        and user.get("role") == ROLE_OWNER
+        and normalize_email(user.get("email")) == settings.admin_email
+    )
 
 
 # ------------------------------------------------------------------ tokens
@@ -177,8 +182,8 @@ def _delete_cookie(response: Response, request: Request, key: str) -> None:
 
 
 def _client_ip(request: Request) -> str:
-    raw = request.headers.get("x-forwarded-for", "") or (request.client.host if request.client else "")
-    return (raw or "").split(",")[0].strip()[:100]
+    raw = request.headers.get("x-real-ip", "") or (request.client.host if request.client else "")
+    return raw.strip()[:100]
 
 
 def _user_agent(request: Request) -> str:
@@ -424,6 +429,19 @@ def consume_email_token(raw: str, kind: str) -> dict[str, Any] | None:
     )
 
 
+def find_used_email_token(raw: str, kind: str) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    return db.email_tokens.find_one(
+        {
+            "token_hash": _hash_token(raw),
+            "kind": kind,
+            "used_at": {"$exists": True, "$ne": None},
+            "expires_at": {"$gt": utcnow()},
+        }
+    )
+
+
 # ------------------------------------------------------------------ request auth
 
 
@@ -558,6 +576,9 @@ def record_login_activity(
 
 def user_public(user: dict[str, Any]) -> dict[str, Any]:
     realm = realm_of(user)
+    role = user.get("role", ROLE_CLIENT)
+    if realm == REALM_ADMIN and role == ROLE_OWNER and not is_owner(user):
+        role = ROLE_ADMIN
     two_factor = user.get("two_factor") or {}
     enabled = bool(two_factor.get("enabled"))
     prompt = realm == REALM_CLIENT and not enabled and not two_factor.get("prompt_dismissed_at")
@@ -566,7 +587,7 @@ def user_public(user: dict[str, Any]) -> dict[str, Any]:
         "full_name": user.get("full_name", ""),
         "email": user.get("email", ""),
         "discord_username": user.get("discord_username", ""),
-        "role": user.get("role", ROLE_CLIENT),
+        "role": role,
         "realm": realm,
         "is_verified": bool(user.get("is_verified")),
         "status": user.get("status", "active"),

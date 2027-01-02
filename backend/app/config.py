@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -47,15 +48,32 @@ class Settings:
         self.refresh_token_days: int = _int("REFRESH_TOKEN_DAYS", 14)
         self.refresh_token_remember_days: int = _int("REFRESH_TOKEN_REMEMBER_DAYS", 30)
 
+        self.environment: str = os.environ.get("VERCEL_ENV", os.environ.get("ENVIRONMENT", "development")).strip().lower()
         self.frontend_url: str = _resolve_frontend_url()
         self.backend_url: str = os.environ.get("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
-        self.cors_origins: list[str] = [
-            o.strip().rstrip("/")
-            for o in os.environ.get(
-                "CORS_ORIGINS", f"{self.frontend_url},http://localhost:3000,http://127.0.0.1:3000"
-            ).split(",")
-            if o.strip()
-        ]
+        default_origins = self.frontend_url
+        if self.environment != "production":
+            default_origins += ",http://localhost:3000,http://127.0.0.1:3000"
+        configured_origins = os.environ.get("CORS_ORIGINS", default_origins).split(",")
+        if self.environment == "production":
+            configured_origins.extend((self.frontend_url, "https://fundxnetwork.com"))
+        self.cors_origins: list[str] = []
+        for origin in configured_origins:
+            origin = origin.strip().rstrip("/").lower()
+            if origin == "*":
+                continue
+            parsed = urlparse(origin)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+            ):
+                continue
+            if self.environment == "production" and parsed.hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
+                continue
+            self.cors_origins.append(origin)
         self.cookie_secure: str = os.environ.get("COOKIE_SECURE", "auto").strip().lower()
         cookie_samesite = os.environ.get("COOKIE_SAMESITE", "auto").strip().lower()
         self.cookie_samesite: str = cookie_samesite if cookie_samesite in {"auto", "lax", "none"} else "auto"
@@ -79,7 +97,8 @@ class Settings:
         self.blob_token: str = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
         self.storage_backend: str = os.environ.get("STORAGE_BACKEND", "auto").strip().lower() or "auto"
 
-        self.admin_email: str = os.environ.get("ADMIN_EMAIL", "admin@fundxnetwork.com").strip().lower()
+        configured_admin_email = os.environ.get("ADMIN_EMAIL", "anmolaasim98@gmail.com").strip().lower()
+        self.admin_email: str = "anmolaasim98@gmail.com" if self.environment == "production" else configured_admin_email
         self.admin_password: str = os.environ.get("ADMIN_PASSWORD", "").strip()
         self.admin_name: str = os.environ.get("ADMIN_NAME", "FundX Admin").strip()
 
